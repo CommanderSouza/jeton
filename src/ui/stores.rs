@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::sync::LazyLock;
+
+use image::DynamicImage;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -12,40 +15,20 @@ use crate::{
     app::{Action, App},
     demo::STORES,
     epic::Account,
+    graphics::{Graphics, Slot},
 };
 
 use super::{QUIET, Targets, panel};
 
-const MARKS: [[&str; 5]; 4] = [
+static LOGOS: LazyLock<[Option<DynamicImage>; 4]> = LazyLock::new(|| {
     [
-        " ▄█████████▄ ",
-        " █ ▄▄▄▄▄▄▄ █ ",
-        " █  E P I C█ ",
-        " ▀█▄▄▄▄▄▄▄█▀ ",
-        "    ▀███▀    ",
-    ],
-    [
-        "    ▄▄▄█▄    ",
-        "  ▄█▀   ▀█▄  ",
-        " █▀ ▄▄█▀  ▀  ",
-        " ▀██▀  ▄█▄▄  ",
-        "   ▀████▀    ",
-    ],
-    [
-        " ▄▄▄ ▄▄▄ ▄▄▄ ",
-        " █ ▄ █ █ █ ▄ ",
-        " █▄█ █▄█ █▄█ ",
-        "             ",
-        "  ▀▀▀▀▀▀▀▀▀  ",
-    ],
-    [
-        "  ▄███████▄  ",
-        " ▟▙▟▙▟▙▟▙▟▙▖ ",
-        "  █ ▄   ▄ █  ",
-        "  █   ▄   █  ",
-        "  ▀▀▀▀▀▀▀▀▀  ",
-    ],
-];
+        include_bytes!("../../assets/stores/epic.png").as_slice(),
+        include_bytes!("../../assets/stores/luna.png").as_slice(),
+        include_bytes!("../../assets/stores/gog.png").as_slice(),
+        include_bytes!("../../assets/stores/itch.png").as_slice(),
+    ]
+    .map(|bytes| image::load_from_memory(bytes).ok())
+});
 
 const COLORS: [Color; 4] = [
     Color::White,
@@ -54,7 +37,13 @@ const COLORS: [Color; 4] = [
     Color::LightRed,
 ];
 
-pub fn draw(frame: &mut Frame, area: Rect, app: &App, targets: &mut Targets) {
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    targets: &mut Targets,
+    graphics: &mut Graphics,
+) {
     let border = panel(false)
         .title(" ⚙ Store connections ")
         .padding(Padding::horizontal(1));
@@ -137,13 +126,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, targets: &mut Targets) {
             .padding(Padding::horizontal(1));
         let inside = block.inner(area);
         frame.render_widget(block, area);
-        let [mark, text] =
-            Layout::horizontal([Constraint::Length(14), Constraint::Min(0)]).areas(inside);
-        let art: Vec<_> = MARKS[index]
-            .iter()
-            .map(|line| Line::from(*line).fg(COLORS[index]))
-            .collect();
-        frame.render_widget(Paragraph::new(art), mark);
+        let text = if graphics.enabled() {
+            let [mark, text] =
+                Layout::horizontal([Constraint::Length(14), Constraint::Min(0)]).areas(inside);
+            if !app.help
+                && let Some(logo) = &LOGOS[index]
+            {
+                graphics.draw(frame, Slot::STORES[index], mark, title, logo);
+            }
+            text
+        } else {
+            inside
+        };
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from(""),

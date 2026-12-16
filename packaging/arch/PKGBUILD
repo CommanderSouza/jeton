@@ -1,5 +1,5 @@
 pkgname=jeton
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='A Noctalia terminal game launcher'
 arch=('x86_64')

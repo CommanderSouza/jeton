@@ -2,27 +2,51 @@
 
 use std::{
     collections::VecDeque,
-    io::Cursor,
+    env, fs,
+    fs::{File, FileTimes},
+    io::{Cursor, Read, Write},
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use image::{ImageReader, RgbImage};
-use ratatui::{Frame, layout::Rect, style::Color};
+use image::{DynamicImage, ImageReader};
+use sha2::{Digest, Sha256};
+
+#[cfg(test)]
+mod tests;
 
 const DEMO: &str = "demo:aster-circuit";
 const DEBOUNCE: Duration = Duration::from_millis(180);
 const MAX_BYTES: usize = 5 * 1024 * 1024;
+const CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Artwork {
     selected: Option<(String, Instant)>,
-    worker: Option<(String, JoinHandle<Option<RgbImage>>)>,
-    recent: VecDeque<(String, Option<RgbImage>)>,
+    worker: Option<(String, JoinHandle<Option<DynamicImage>>)>,
+    recent: VecDeque<(String, Option<DynamicImage>)>,
+    cache: Option<PathBuf>,
 }
 
 impl Artwork {
+    pub fn live() -> Self {
+        let absolute = |key| {
+            env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let cache = absolute("XDG_CACHE_HOME")
+            .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+            .map(|base| base.join("jeton/covers"));
+        Self {
+            cache,
+            ..Self::default()
+        }
+    }
+
     pub fn update(&mut self, url: Option<&str>) {
         if self.selected.as_ref().map(|(url, _)| url.as_str()) != url {
             self.selected = url.map(|url| (url.to_owned(), Instant::now()));
@@ -42,7 +66,7 @@ impl Artwork {
             && let Some((key, worker)) = self.worker.take()
         {
             self.recent.push_front((key, worker.join().ok().flatten()));
-            self.recent.truncate(32);
+            self.recent.truncate(8);
         }
         if let Some((url, selected_at)) = &self.selected
             && self.worker.is_none()
@@ -50,7 +74,11 @@ impl Artwork {
             && (url == DEMO || selected_at.elapsed() >= DEBOUNCE)
         {
             let requested = url.clone();
-            self.worker = Some((url.clone(), thread::spawn(move || load(&requested))));
+            let cache = self.cache.clone();
+            self.worker = Some((
+                url.clone(),
+                thread::spawn(move || load(&requested, cache.as_deref())),
+            ));
         }
     }
 
@@ -60,11 +88,16 @@ impl Artwork {
             .is_some_and(|(url, _)| self.cached(url).is_none())
     }
 
-    pub fn get(&self, url: &str) -> Option<&RgbImage> {
-        self.cached(url).and_then(Option::as_ref)
+    pub fn get(&self, url: &str) -> Option<&DynamicImage> {
+        let (selected, _) = self.selected.as_ref()?;
+        if selected == url {
+            self.cached(url).and_then(Option::as_ref)
+        } else {
+            None
+        }
     }
 
-    fn cached(&self, url: &str) -> Option<&Option<RgbImage>> {
+    fn cached(&self, url: &str) -> Option<&Option<DynamicImage>> {
         self.recent
             .iter()
             .find_map(|(key, image)| (key == url).then_some(image))
@@ -93,12 +126,20 @@ pub fn permitted_url(url: &str) -> bool {
             .any(|character| character.is_control() || character.is_whitespace())
 }
 
-fn load(url: &str) -> Option<RgbImage> {
+fn cache_name(url: &str) -> String {
+    format!("{:x}.img", Sha256::digest(url.as_bytes()))
+}
+
+fn load(url: &str, cache: Option<&Path>) -> Option<DynamicImage> {
     if url == DEMO {
         return decode(include_bytes!("../assets/demo-cover.png"));
     }
     if !permitted_url(url) {
         return None;
+    }
+    let file = cache.map(|directory| directory.join(cache_name(url)));
+    if let Some(image) = file.as_deref().and_then(read_cached) {
+        return Some(image);
     }
     let output = Command::new("curl")
         .args([
@@ -120,14 +161,83 @@ fn load(url: &str) -> Option<RgbImage> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    output
-        .status
-        .success()
-        .then(|| decode(&output.stdout))
-        .flatten()
+    if !output.status.success() {
+        return None;
+    }
+    let image = decode(&output.stdout)?;
+    if let Some(file) = file {
+        store_cached(&file, &output.stdout);
+    }
+    Some(image)
 }
 
-fn decode(bytes: &[u8]) -> Option<RgbImage> {
+fn read_cached(path: &Path) -> Option<DynamicImage> {
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let image = decode(&bytes)?;
+    let _ = file.set_times(FileTimes::new().set_modified(SystemTime::now()));
+    Some(image)
+}
+
+fn store_cached(path: &Path, bytes: &[u8]) {
+    let Some(directory) = path.parent() else {
+        return;
+    };
+    if fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .is_err()
+    {
+        return;
+    }
+    if let Ok(mut pending) = tempfile::NamedTempFile::new_in(directory)
+        && pending.write_all(bytes).is_ok()
+        && pending.persist(path).is_ok()
+    {
+        prune(directory, CACHE_BYTES);
+    }
+}
+
+fn prune(directory: &Path, limit: u64) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let key = name.to_str()?.strip_suffix(".img")?;
+            if key.len() != 64
+                || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !entry.file_type().ok()?.is_file()
+            {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            Some((metadata.modified().ok()?, metadata.len(), entry.path()))
+        })
+        .collect();
+    let mut size: u64 = files.iter().map(|(_, len, _)| len).sum();
+    if size <= limit {
+        return;
+    }
+    files.sort_unstable_by_key(|(modified, _, _)| *modified);
+    for (_, len, path) in files {
+        if fs::remove_file(path).is_ok() {
+            size = size.saturating_sub(len);
+        }
+        if size <= limit {
+            break;
+        }
+    }
+}
+
+fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     if bytes.len() > MAX_BYTES {
         return None;
     }
@@ -139,34 +249,10 @@ fn decode(bytes: &[u8]) -> Option<RgbImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    Some(reader.decode().ok()?.thumbnail(176, 128).to_rgb8())
-}
-
-pub fn draw(frame: &mut Frame, area: Rect, image: &RgbImage) {
-    let scale = (f64::from(area.width) / f64::from(image.width()))
-        .min(f64::from(area.height) * 2.0 / f64::from(image.height()));
-    let width = ((f64::from(image.width()) * scale).floor() as u16).max(1);
-    let height =
-        (((f64::from(image.height()) * scale / 2.0).floor() as u16).max(1)).min(area.height);
-    let x = area.x + (area.width - width) / 2;
-    let y = area.y + (area.height - height) / 2;
-    let thumb = image::imageops::resize(
-        image,
-        u32::from(width),
-        u32::from(height) * 2,
-        image::imageops::FilterType::Triangle,
-    );
-    let buffer = frame.buffer_mut();
-    let color = |col, row| {
-        let [red, green, blue] = thumb.get_pixel(u32::from(col), u32::from(row)).0;
-        Color::Rgb(red, green, blue)
-    };
-    for row in 0..height {
-        for col in 0..width {
-            buffer[(x + col, y + row)]
-                .set_char('▀')
-                .set_fg(color(col, row * 2))
-                .set_bg(color(col, row * 2 + 1));
-        }
+    let image = reader.decode().ok()?;
+    if image.width() > 1600 || image.height() > 1280 {
+        Some(image.resize(1600, 1280, image::imageops::FilterType::Lanczos3))
+    } else {
+        Some(image)
     }
 }

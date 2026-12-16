@@ -4,6 +4,7 @@ mod app;
 mod artwork;
 mod demo;
 mod epic;
+mod graphics;
 mod ui;
 
 use std::{env, io, process::ExitCode, time::Duration};
@@ -87,14 +88,17 @@ fn pause() -> io::Result<()> {
 }
 
 fn draw(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> io::Result<()> {
+    let mut graphics = graphics::Graphics::new();
     let _mouse = MouseCapture;
     execute!(io::stdout(), EnableMouseCapture)?;
     while !app.quit && app.operation.is_none() {
         app.collect_sync();
         let size = terminal.size()?;
-        app.update_artwork(size.width, size.height);
+        app.update_artwork(graphics.enabled(), size.width, size.height);
         let mut targets = ui::Targets::default();
-        terminal.draw(|frame| ui::draw(frame, app, &mut targets))?;
+        graphics.begin_frame();
+        terminal.draw(|frame| ui::draw(frame, app, &mut targets, &mut graphics))?;
+        graphics.finish_frame()?;
         if !(app.busy() || app.artwork.pending()) || event::poll(Duration::from_millis(120))? {
             app.handle(event::read()?, &targets);
         }

@@ -12,9 +12,10 @@ use ratatui::{
 
 use crate::{
     app::{Action, App, Tab},
-    artwork::{self, Artwork},
+    artwork::Artwork,
     demo::STORES,
     epic::{Game, Status},
+    graphics::{Graphics, Slot},
 };
 
 const ACCENT: Color = Color::Blue;
@@ -40,7 +41,7 @@ impl Targets {
     }
 }
 
-pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
+pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &mut Graphics) {
     let area = frame.area();
     if area.width < 32 || area.height < 10 {
         frame.render_widget(Paragraph::new("Jeton · enlarge terminal"), area);
@@ -81,7 +82,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
     buttons(frame, header, tabs, targets);
 
     match app.tab {
-        Tab::Library => library(frame, content, app, targets),
+        Tab::Library => library(frame, content, app, targets, graphics),
         Tab::Downloads => display(
             frame,
             content,
@@ -102,7 +103,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
                 .fg(QUIET),
             ],
         ),
-        Tab::Settings => stores::draw(frame, content, app, targets),
+        Tab::Settings => stores::draw(frame, content, app, targets, graphics),
     }
 
     let message = if app.filtering || (app.tab == Tab::Library && !app.filter.is_empty()) {
@@ -204,11 +205,17 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
     }
 }
 
-fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) {
+fn library(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    targets: &mut Targets,
+    graphics: &mut Graphics,
+) {
     let games = app.games();
     if app.details {
         if let Some(game) = games.get(app.selected) {
-            details(frame, area, game, true, &app.artwork);
+            details(frame, area, game, true, &app.artwork, graphics);
         }
         return;
     }
@@ -292,12 +299,26 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
         targets.add(row_area, Action::Game(row));
     }
     if let Some(sidebar) = sidebar {
-        details(frame, sidebar, games[app.selected], false, &app.artwork);
+        details(
+            frame,
+            sidebar,
+            games[app.selected],
+            false,
+            &app.artwork,
+            graphics,
+        );
     }
     app.offset = offset;
 }
 
-fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool, artwork: &Artwork) {
+fn details(
+    frame: &mut Frame,
+    area: Rect,
+    game: &Game,
+    focused: bool,
+    artwork: &Artwork,
+    graphics: &mut Graphics,
+) {
     let store = &STORES[game.store];
     let (label, glyph, color) = status(game.status);
     let border = panel(focused)
@@ -324,9 +345,13 @@ fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool, artwork: &
             Span::raw(format!("{:.1} GiB", size as f64 / 1024_f64.powi(3))),
         ]));
     }
-    let image = game.artwork.as_deref().and_then(|url| artwork.get(url));
+    let image = game
+        .artwork
+        .as_deref()
+        .filter(|_| graphics.enabled())
+        .and_then(|url| artwork.get(url).map(|image| (url, image)));
     let cover_height = if image.is_some() && inner.width >= 22 {
-        inner.height.saturating_sub(9 + fields.len() as u16).min(14)
+        inner.height.saturating_sub(9 + fields.len() as u16).min(22)
     } else {
         0
     };
@@ -348,8 +373,8 @@ fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool, artwork: &
         ]),
         heading,
     );
-    if let Some(image) = image.filter(|_| cover_height >= 2) {
-        artwork::draw(frame, cover, image);
+    if let Some((url, image)) = image.filter(|_| cover_height >= 2) {
+        graphics.draw(frame, Slot::Cover, cover, url, image);
         fields.insert(0, Line::from(""));
     }
     if !game.description.is_empty() {

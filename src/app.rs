@@ -85,6 +85,7 @@ impl App {
         let mut app = Self {
             account: epic.account(),
             epic: Some(epic),
+            artwork: Artwork::live(),
             ..Self::default()
         };
         let needs_metadata = app.load_cached();
@@ -192,8 +193,9 @@ impl App {
             .count()
     }
 
-    pub fn update_artwork(&mut self, width: u16, height: u16) {
-        let url = if self.tab == Tab::Library
+    pub fn update_artwork(&mut self, enabled: bool, width: u16, height: u16) {
+        let url = if enabled
+            && self.tab == Tab::Library
             && !self.help
             && (self.details || width >= 79)
             && height >= 21

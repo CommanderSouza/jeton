@@ -25,8 +25,12 @@ shows its own prompts and transfer progress in the terminal; Jeton does not auto
 Uninstall leaves the per-game Wine prefix in place.
 
 Game details show Epic's description, developer, release information, build, and installed size
-when available. Jeton uses `curl` to fetch cover art for the selected game from Epic's CDNs.
-Artwork is rendered with terminal colour cells and cached in memory during the session.
+when available. Jeton fetches cover art on selection from Epic's CDNs, then reuses the original
+image from `${XDG_CACHE_HOME:-$HOME/.cache}/jeton/covers/` on later runs. The cache is limited
+to 512 MiB and evicts least recently used covers first.
+
+Cover art and the transparent store logos use Kitty's graphics protocol. In other terminals or
+inside tmux, Jeton keeps the text view. The Kitty desktop entry opens outside tmux.
 
 `JETON_LEGENDARY` can point to a compatible Legendary binary; `JETON_PROTON` can override
 the default `GE-Proton` with a full Proton directory path.
@@ -44,7 +48,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.3.0/ -o packaging/arch/jeton-0.3.0.tar.gz HEAD
+git archive --prefix=jeton-0.4.0/ -o packaging/arch/jeton-0.4.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 
@@ -65,6 +69,9 @@ Thanks to these open source projects:
   terminal layout and interaction patterns.
 - [Noctalia](https://github.com/noctalia-dev/noctalia-shell) (MIT): desktop palette and design.
 - [ratatui](https://github.com/ratatui/ratatui) (MIT): terminal widgets and layout.
+- [ratatui-image](https://github.com/ratatui/ratatui-image) (MIT): native Kitty image widgets.
+- [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0) (CC0-1.0):
+  store marks rasterized onto matching transparent canvases. Brand marks identify their services.
 - [Legendary](https://github.com/Heroic-Games-Launcher/legendary) (GPL-3.0-or-later):
   Epic account, library, installs and launch arguments.
 - [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) (GPL-3.0-or-later):
