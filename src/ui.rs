@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Position, Rect},
+    style::{Color, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+};
+
+use crate::{
+    app::{Action, App, Tab},
+    demo::{Game, STORES, Status},
+};
+
+const ACCENT: Color = Color::Blue;
+const QUIET: Color = Color::White;
+
+#[derive(Default)]
+pub struct Targets {
+    areas: Vec<(Rect, Action)>,
+    pub list: Rect,
+    pub page_size: usize,
+}
+
+impl Targets {
+    pub fn at(&self, position: Position) -> Option<Action> {
+        self.areas
+            .iter()
+            .rev()
+            .find_map(|(area, action)| area.contains(position).then_some(*action))
+    }
+
+    fn add(&mut self, area: Rect, action: Action) {
+        self.areas.push((area, action));
+    }
+}
+
+pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
+    let area = frame.area();
+    if area.width < 32 || area.height < 10 {
+        frame.render_widget(Paragraph::new("Jeton · enlarge terminal"), area);
+        return;
+    }
+    let [body, notice, footer] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let shell = panel(true).title(" ◆ Jeton ");
+    let inner = shell.inner(body);
+    frame.render_widget(shell, body);
+    let [header, content] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
+
+    let tabs = Tab::ALL.map(|tab| {
+        let label = if area.width < 48 {
+            match tab {
+                Tab::Library => "Library",
+                Tab::Downloads => "Jobs",
+                Tab::Settings => "Settings",
+            }
+        } else {
+            tab.title()
+        };
+        let style = if tab == app.tab {
+            selected_style()
+        } else {
+            Style::new().fg(QUIET)
+        };
+        (
+            Line::from(format!(" {label} ")).style(style),
+            Action::Tab(tab),
+        )
+    });
+    buttons(frame, header, tabs, targets);
+
+    match app.tab {
+        Tab::Library => library(frame, content, app, targets),
+        Tab::Downloads => display(
+            frame,
+            content,
+            " ⇅ Downloads ",
+            vec![
+                Line::from("  The queue is empty.").bold(),
+                Line::from(""),
+                Line::from("  Install and update jobs will appear here.").fg(QUIET),
+            ],
+        ),
+        Tab::Settings => {
+            let mut lines = vec![
+                Line::from("  STORE CONNECTIONS").fg(ACCENT).bold(),
+                Line::from(""),
+            ];
+            lines.extend(STORES.iter().map(|store| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("  {} {:<8} ", store.glyph, store.name),
+                        Style::new().bold(),
+                    ),
+                    Span::raw(store.backend),
+                    Span::styled(" · Planned", Style::new().fg(QUIET)),
+                ])
+            }));
+            display(frame, content, " ⚙ Settings ", lines);
+        }
+    }
+
+    let message = if app.filtering || (app.tab == Tab::Library && !app.filter.is_empty()) {
+        format!(
+            " / Filter: {}{}",
+            app.filter,
+            if app.filtering { "▏" } else { "" }
+        )
+    } else {
+        " ◇ Demo library · no accounts connected".to_owned()
+    };
+    frame.render_widget(Paragraph::new(message).fg(QUIET), notice);
+    let mut actions = vec![
+        shortcut("?", "Help", Action::Help),
+        shortcut("q", "Quit", Action::Quit),
+    ];
+    if app.tab == Tab::Library {
+        actions.insert(0, shortcut("/", "Filter", Action::Filter));
+        if area.width >= 46 {
+            actions.insert(1, shortcut("Enter", "Details", Action::Details));
+        }
+    }
+    buttons(frame, footer, actions, targets);
+
+    if app.help {
+        targets.areas.clear();
+        targets.list = Rect::default();
+        let width = area.width.saturating_sub(2).min(44);
+        let height = area.height.min(10);
+        let overlay = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, overlay);
+        display(
+            frame,
+            overlay,
+            " ? Shortcuts ",
+            vec![
+                Line::from("  1–3 / Tab   Switch views"),
+                Line::from("  ↑↓ / PgUp   Browse games"),
+                Line::from("  /           Filter games"),
+                Line::from("  Enter       Game details"),
+                Line::from("  Esc         Back / clear"),
+                Line::from("  ? / F1      Help"),
+                Line::from("  q           Quit"),
+            ],
+        );
+        buttons(
+            frame,
+            Rect::new(overlay.x + 2, overlay.bottom() - 2, width - 4, 1),
+            [shortcut("Esc", "Close", Action::Back)],
+            targets,
+        );
+    }
+}
+
+fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) {
+    let games = app.games();
+    if app.details {
+        if let Some(game) = games.get(app.selected) {
+            details(frame, area, game, true);
+        }
+        return;
+    }
+    let (list, sidebar) = if area.width >= 77 {
+        let [list, sidebar] =
+            Layout::horizontal([Constraint::Percentage(59), Constraint::Percentage(41)])
+                .areas(area);
+        (list, Some(sidebar))
+    } else {
+        (area, None)
+    };
+
+    let block = panel(true).title(format!(" ▤ All games · {} ", games.len()));
+    let inner = block.inner(list);
+    frame.render_widget(block, list);
+    targets.list = inner;
+    targets.page_size = usize::from(inner.height).saturating_sub(2).max(1);
+    if games.is_empty() {
+        frame.render_widget(
+            Paragraph::new("  No games match this filter.").fg(QUIET),
+            inner,
+        );
+        return;
+    }
+
+    let show_columns = inner.width >= 46;
+    let heading_height = u16::from(show_columns) * 2;
+    let visible = usize::from(inner.height.saturating_sub(heading_height));
+    if visible == 0 {
+        return;
+    }
+    targets.page_size = visible;
+    app.offset = app
+        .offset
+        .min(app.selected)
+        .max(app.selected.saturating_sub(visible - 1));
+    app.offset = app.offset.min(games.len().saturating_sub(visible));
+
+    if show_columns {
+        let title_width = usize::from(inner.width - 26);
+        let heading = format!("   {:title_width$} {:<10} {}", "TITLE", "STORE", "STATUS");
+        frame.render_widget(Line::from(heading).fg(QUIET), inner);
+    }
+
+    for (row, game) in games.iter().enumerate().skip(app.offset).take(visible) {
+        let is_selected = row == app.selected;
+        let (status, indicator, color) = status(game.status);
+        let store = &STORES[game.store];
+        let marker = if is_selected { "▌" } else { " " };
+        let line = if show_columns {
+            let title_width = usize::from(inner.width - 26);
+            Line::from(vec![
+                Span::raw(format!("{marker}  {:title_width$} ", game.title)),
+                Span::raw(format!("{} {:<8} ", store.glyph, store.name)),
+                Span::styled(format!("{indicator} {status}"), Style::new().fg(color)),
+            ])
+        } else {
+            Line::from(vec![
+                Span::raw(format!("{marker} {indicator} {}", game.title)),
+                Span::raw(format!("  {}", store.glyph)).fg(QUIET),
+            ])
+        };
+        let row_area = Rect::new(
+            inner.x,
+            inner.y + heading_height + (row - app.offset) as u16,
+            inner.width,
+            1,
+        );
+        frame.render_widget(line, row_area);
+        if is_selected {
+            frame.buffer_mut().set_style(row_area, selected_style());
+        }
+        targets.add(row_area, Action::Game(row));
+    }
+    if let Some(sidebar) = sidebar {
+        details(frame, sidebar, games[app.selected], false);
+    }
+}
+
+fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool) {
+    let store = &STORES[game.store];
+    let (label, glyph, color) = status(game.status);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(""),
+            Line::from(game.title).bold(),
+            Line::from(""),
+            Line::from(format!("{} {}", store.glyph, store.name)).fg(ACCENT),
+            Line::from(game.platform).fg(QUIET),
+            Line::from(format!("{glyph} {label}")).fg(color),
+            Line::from(""),
+            Line::from(game.description),
+        ])
+        .block(
+            panel(focused)
+                .title(" ⓘ Details ")
+                .padding(ratatui::widgets::Padding::horizontal(2)),
+        )
+        .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn display(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line<'_>>) {
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(panel(false).title(title))
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn panel(focused: bool) -> Block<'static> {
+    Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(if focused { ACCENT } else { QUIET }))
+}
+
+fn selected_style() -> Style {
+    Style::new().fg(Color::Black).bg(Color::Cyan).bold()
+}
+
+fn status(status: Status) -> (&'static str, &'static str, Color) {
+    match status {
+        Status::Installed => ("Installed", "●", Color::Green),
+        Status::Available => ("Available", "○", QUIET),
+        Status::Update => ("Update", "↑", Color::Yellow),
+    }
+}
+
+fn shortcut(key: &'static str, label: &'static str, action: Action) -> (Line<'static>, Action) {
+    (
+        Line::from(vec![
+            Span::raw(key).fg(ACCENT).bold(),
+            Span::raw(format!(" {label}")).fg(QUIET),
+        ]),
+        action,
+    )
+}
+
+fn buttons<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    entries: impl IntoIterator<Item = (Line<'a>, Action)>,
+    targets: &mut Targets,
+) {
+    if area.height == 0 {
+        return;
+    }
+    let entries: Vec<_> = entries.into_iter().collect();
+    let width = entries
+        .iter()
+        .map(|(line, _)| line.width() + 2)
+        .sum::<usize>()
+        .saturating_sub(2);
+    let mut x = area.x + area.width.saturating_sub(width as u16) / 2;
+    for (line, action) in entries {
+        let width = line.width() as u16;
+        if width > area.right().saturating_sub(x) {
+            break;
+        }
+        let hit = Rect::new(x, area.y, width, 1);
+        frame.render_widget(line, hit);
+        targets.add(hit, action);
+        x += width + 2;
+    }
+}

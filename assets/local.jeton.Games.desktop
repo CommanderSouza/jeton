@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Jeton
+GenericName=Game Launcher
+Comment=Browse your game library in the terminal
+Exec=env -u TMUX -u TMUX_PANE -u TERM_PROGRAM kitty --app-id local.jeton.Games --title Jeton --session none -- jeton
+Icon=local.jeton.Games
+Terminal=false
+StartupWMClass=local.jeton.Games
+Categories=Game;
+Keywords=Epic;Amazon;GOG;itch.io;
+StartupNotify=false
