@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::{
+    io,
+    thread::{self, JoinHandle},
+};
+
 use ratatui::{
     crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
     layout::Position,
 };
 
 use crate::{
-    demo::{GAMES, Game, STORES},
+    demo::{self, STORES},
+    epic::{Epic, Game, Operation, Status},
     ui::Targets,
 };
 
@@ -39,6 +45,11 @@ pub enum Action {
     Help,
     Back,
     Quit,
+    Login,
+    Sync,
+    Play,
+    Install,
+    Uninstall,
 }
 
 #[derive(Default)]
@@ -51,12 +62,90 @@ pub struct App {
     pub details: bool,
     pub help: bool,
     pub quit: bool,
+    pub operation: Option<Operation>,
+    pub notice: String,
+    pub epic: Option<Epic>,
+    games: Vec<Game>,
+    sync: Option<JoinHandle<io::Result<Vec<Game>>>>,
 }
 
 impl App {
-    pub fn games(&self) -> Vec<&'static Game> {
+    pub fn demo() -> Self {
+        Self {
+            games: demo::library(),
+            notice: "◇ Demo library · no accounts connected".into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn live(epic: Epic) -> Self {
+        let mut app = Self {
+            epic: Some(epic),
+            ..Self::default()
+        };
+        app.load_cached();
+        if app.notice.is_empty() {
+            app.notice = "F5 refreshes Epic · open Settings to sign in".into();
+        }
+        app
+    }
+
+    pub fn load_cached(&mut self) {
+        if let Some(epic) = &self.epic {
+            match epic.cached() {
+                Ok(games) => self.replace_library(games),
+                Err(error) => self.notice = error.to_string(),
+            }
+        }
+    }
+
+    fn replace_library(&mut self, games: Vec<Game>) {
+        let selected = self
+            .games()
+            .get(self.selected)
+            .and_then(|game| game.epic_id.clone());
+        self.games = games;
+        self.select_first();
+        if let Some(id) = selected {
+            self.selected = self
+                .games()
+                .iter()
+                .position(|game| game.epic_id.as_ref() == Some(&id))
+                .unwrap_or(0);
+        }
+        self.details &= !self.games().is_empty();
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(epic) = self.epic.clone().filter(|_| self.sync.is_none()) {
+            self.notice = "⇅ Refreshing Epic library…".into();
+            self.sync = Some(thread::spawn(move || epic.sync()));
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.sync.is_some()
+    }
+
+    pub fn collect_sync(&mut self) {
+        if !self.sync.as_ref().is_some_and(JoinHandle::is_finished) {
+            return;
+        }
+        if let Some(job) = self.sync.take() {
+            match job.join() {
+                Ok(Ok(games)) => {
+                    self.notice = format!("● Epic library refreshed · {} games", games.len());
+                    self.replace_library(games);
+                }
+                Ok(Err(error)) => self.notice = error.to_string(),
+                Err(_) => self.notice = "Epic sync stopped unexpectedly.".into(),
+            }
+        }
+    }
+
+    pub fn games(&self) -> Vec<&Game> {
         let filter = self.filter.to_lowercase();
-        GAMES
+        self.games
             .iter()
             .filter(|game| {
                 game.title.to_lowercase().contains(&filter)
@@ -69,7 +158,7 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                    self.quit = true;
+                    self.apply(Action::Quit);
                 } else if self.filtering {
                     match key.code {
                         KeyCode::Esc | KeyCode::Enter => self.filtering = false,
@@ -128,6 +217,11 @@ impl App {
             }
             KeyCode::Char('/') => self.apply(Action::Filter),
             KeyCode::Enter => self.apply(Action::Details),
+            KeyCode::F(5) => self.apply(Action::Sync),
+            KeyCode::Char('l') => self.apply(Action::Login),
+            KeyCode::Char('p') => self.apply(Action::Play),
+            KeyCode::Char('i') => self.apply(Action::Install),
+            KeyCode::Char('u') => self.apply(Action::Uninstall),
             KeyCode::Up if !self.details => self.move_by(-1),
             KeyCode::Down if !self.details => self.move_by(1),
             KeyCode::PageUp if !self.details => self.move_by(-(page_size as isize)),
@@ -163,7 +257,36 @@ impl App {
                 self.filter.clear();
                 self.select_first();
             }
+            Action::Quit if self.busy() => {
+                self.notice = "Wait for Epic refresh to finish before quitting.".into()
+            }
             Action::Quit => self.quit = true,
+            Action::Login if self.tab == Tab::Settings && self.epic.is_some() && !self.busy() => {
+                self.operation = Some(Operation::Login);
+            }
+            Action::Sync => self.refresh(),
+            Action::Play | Action::Install | Action::Uninstall
+                if self.tab == Tab::Library && !self.busy() =>
+            {
+                self.operation = self.games().get(self.selected).and_then(|game| {
+                    let id = game.epic_id.clone()?;
+                    match action {
+                        Action::Play if game.status != Status::Available => {
+                            Some(Operation::Play(id))
+                        }
+                        Action::Install if game.status == Status::Available => {
+                            Some(Operation::Install(id))
+                        }
+                        Action::Install if game.status == Status::Update => {
+                            Some(Operation::Update(id))
+                        }
+                        Action::Uninstall if game.status != Status::Available => {
+                            Some(Operation::Uninstall(id))
+                        }
+                        _ => None,
+                    }
+                });
+            }
             _ => {}
         }
     }

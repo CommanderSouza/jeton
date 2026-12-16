@@ -2,9 +2,10 @@
 
 mod app;
 mod demo;
+mod epic;
 mod ui;
 
-use std::{env, io, process::ExitCode};
+use std::{env, io, process::ExitCode, time::Duration};
 
 use ratatui::crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture},
@@ -13,36 +14,87 @@ use ratatui::crossterm::{
 
 fn main() -> ExitCode {
     match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => match ratatui::run(run) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("jeton: {error}");
-                ExitCode::FAILURE
-            }
-        },
+        [] => run_app(launch()),
+        [arg] if arg == "--demo" => run_app(ratatui::run(|terminal| {
+            draw(terminal, &mut app::App::demo())
+        })),
         [arg] if arg == "--version" || arg == "-V" => {
             println!("jeton {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         [arg] if arg == "--help" || arg == "-h" => {
-            println!("Jeton — terminal game launcher preview\n\nUsage: jeton [--help | --version]");
+            println!(
+                "Jeton — terminal game launcher\n\nUsage: jeton [--demo | --help | --version]"
+            );
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("Usage: jeton [--help | --version]");
+            eprintln!("Usage: jeton [--demo | --help | --version]");
             ExitCode::from(2)
         }
     }
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+fn run_app(result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("jeton: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn launch() -> io::Result<()> {
+    let (epic, _lock) = epic::Epic::new()?;
+    let mut app = app::App::live(epic.clone());
+    loop {
+        ratatui::run(|terminal| draw(terminal, &mut app))?;
+        let Some(operation) = app.operation.take() else {
+            return Ok(());
+        };
+        let result = epic.run(&operation);
+        match operation {
+            epic::Operation::Play(_) => {
+                app.notice = match result {
+                    Ok(()) => "▶ Epic launch requested".into(),
+                    Err(error) => error.to_string(),
+                };
+            }
+            epic::Operation::Login => {
+                if let Err(error) = result {
+                    eprintln!("{error}");
+                }
+                pause()?;
+                app.refresh();
+            }
+            _ => {
+                if let Err(error) = result {
+                    eprintln!("{error}");
+                }
+                pause()?;
+                app.load_cached();
+            }
+        }
+    }
+}
+
+fn pause() -> io::Result<()> {
+    eprintln!("\nPress Enter to return to Jeton.");
+    io::stdin().read_line(&mut String::new())?;
+    Ok(())
+}
+
+fn draw(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> io::Result<()> {
     let _mouse = MouseCapture;
     execute!(io::stdout(), EnableMouseCapture)?;
-    let mut app = app::App::default();
-    while !app.quit {
+    while !app.quit && app.operation.is_none() {
+        app.collect_sync();
         let mut targets = ui::Targets::default();
-        terminal.draw(|frame| ui::draw(frame, &mut app, &mut targets))?;
-        app.handle(event::read()?, &targets);
+        terminal.draw(|frame| ui::draw(frame, app, &mut targets))?;
+        if !app.busy() || event::poll(Duration::from_millis(120))? {
+            app.handle(event::read()?, &targets);
+        }
     }
     Ok(())
 }

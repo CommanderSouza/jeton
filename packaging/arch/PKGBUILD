@@ -1,5 +1,5 @@
 pkgname=jeton
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='A Noctalia terminal game launcher'
 arch=('x86_64')
@@ -8,6 +8,8 @@ license=('GPL-3.0-or-later')
 depends=('glibc' 'libgcc' 'kitty' 'hicolor-icon-theme')
 makedepends=('rust')
 checkdepends=('desktop-file-utils')
+optdepends=('legendary: Epic login, library and game management'
+            'umu-launcher: launch Epic games with Proton')
 source=("${pkgname}-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 _app_id=local.jeton.Games

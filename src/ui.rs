@@ -10,7 +10,8 @@ use ratatui::{
 
 use crate::{
     app::{Action, App, Tab},
-    demo::{Game, STORES, Status},
+    demo::STORES,
+    epic::{Game, Status},
 };
 
 const ACCENT: Color = Color::Blue;
@@ -83,9 +84,19 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
             content,
             " ⇅ Downloads ",
             vec![
-                Line::from("  The queue is empty.").bold(),
+                Line::from(if app.epic.is_some() {
+                    "  Legendary shows Epic transfers."
+                } else {
+                    "  The queue is empty."
+                })
+                .bold(),
                 Line::from(""),
-                Line::from("  Install and update jobs will appear here.").fg(QUIET),
+                Line::from(if app.epic.is_some() {
+                    "  Return to Jeton when the transfer finishes."
+                } else {
+                    "  Install and update jobs will appear here."
+                })
+                .fg(QUIET),
             ],
         ),
         Tab::Settings => {
@@ -100,7 +111,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
                         Style::new().bold(),
                     ),
                     Span::raw(store.backend),
-                    Span::styled(" · Planned", Style::new().fg(QUIET)),
+                    Span::styled(
+                        if store.name == "Epic" && app.epic.is_some() {
+                            " · l Sign in"
+                        } else {
+                            " · Planned"
+                        },
+                        Style::new().fg(QUIET),
+                    ),
                 ])
             }));
             display(frame, content, " ⚙ Settings ", lines);
@@ -114,7 +132,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
             if app.filtering { "▏" } else { "" }
         )
     } else {
-        " ◇ Demo library · no accounts connected".to_owned()
+        format!(" {}", app.notice)
     };
     frame.render_widget(Paragraph::new(message).fg(QUIET), notice);
     let mut actions = vec![
@@ -125,6 +143,35 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
         actions.insert(0, shortcut("/", "Filter", Action::Filter));
         if area.width >= 46 {
             actions.insert(1, shortcut("Enter", "Details", Action::Details));
+        }
+    }
+    if app.epic.is_some() {
+        if app.tab == Tab::Settings {
+            actions.insert(0, shortcut("l", "Epic sign in", Action::Login));
+        }
+        if app.tab != Tab::Downloads && area.width >= 58 {
+            actions.insert(0, shortcut("F5", "Sync", Action::Sync));
+        }
+        if app.tab == Tab::Library
+            && let Some(game) = app.games().get(app.selected)
+        {
+            if area.width < 36 {
+                actions.retain(|(_, action)| !matches!(action, Action::Filter));
+            }
+            let primary = match game.status {
+                Status::Available => shortcut("i", "Install", Action::Install),
+                Status::Update if area.width < 87 => shortcut("i", "Update", Action::Install),
+                _ => shortcut("p", "Play", Action::Play),
+            };
+            actions.insert(0, primary);
+            if area.width >= 87 {
+                if game.status == Status::Update {
+                    actions.insert(1, shortcut("i", "Update", Action::Install));
+                }
+                if game.status != Status::Available {
+                    actions.insert(1, shortcut("u", "Uninstall", Action::Uninstall));
+                }
+            }
         }
     }
     buttons(frame, footer, actions, targets);
@@ -151,8 +198,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
                 Line::from("  /           Filter games"),
                 Line::from("  Enter       Game details"),
                 Line::from("  Esc         Back / clear"),
-                Line::from("  ? / F1      Help"),
-                Line::from("  q           Quit"),
+                if app.epic.is_some() {
+                    Line::from("  F5 sync / l Epic sign in")
+                } else {
+                    Line::from("  ? / F1      Help")
+                },
+                if app.epic.is_some() {
+                    Line::from("  p play / i install / u remove")
+                } else {
+                    Line::from("  q           Quit")
+                },
             ],
         );
         buttons(
@@ -187,8 +242,13 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
     targets.list = inner;
     targets.page_size = usize::from(inner.height).saturating_sub(2).max(1);
     if games.is_empty() {
+        let line = if app.filter.is_empty() {
+            "  Sign in from Settings, then refresh with F5."
+        } else {
+            "  No games match this filter."
+        };
         frame.render_widget(
-            Paragraph::new("  No games match this filter.").fg(QUIET),
+            Paragraph::new(line).fg(QUIET).wrap(Wrap { trim: true }),
             inner,
         );
         return;
@@ -201,11 +261,11 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
         return;
     }
     targets.page_size = visible;
-    app.offset = app
+    let offset = app
         .offset
         .min(app.selected)
-        .max(app.selected.saturating_sub(visible - 1));
-    app.offset = app.offset.min(games.len().saturating_sub(visible));
+        .max(app.selected.saturating_sub(visible - 1))
+        .min(games.len().saturating_sub(visible));
 
     if show_columns {
         let title_width = usize::from(inner.width - 26);
@@ -213,7 +273,7 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
         frame.render_widget(Line::from(heading).fg(QUIET), inner);
     }
 
-    for (row, game) in games.iter().enumerate().skip(app.offset).take(visible) {
+    for (row, game) in games.iter().enumerate().skip(offset).take(visible) {
         let is_selected = row == app.selected;
         let (status, indicator, color) = status(game.status);
         let store = &STORES[game.store];
@@ -221,7 +281,10 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
         let line = if show_columns {
             let title_width = usize::from(inner.width - 26);
             Line::from(vec![
-                Span::raw(format!("{marker}  {:title_width$} ", game.title)),
+                Span::raw(format!(
+                    "{marker}  {} ",
+                    title_column(&game.title, title_width)
+                )),
                 Span::raw(format!("{} {:<8} ", store.glyph, store.name)),
                 Span::styled(format!("{indicator} {status}"), Style::new().fg(color)),
             ])
@@ -233,7 +296,7 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
         };
         let row_area = Rect::new(
             inner.x,
-            inner.y + heading_height + (row - app.offset) as u16,
+            inner.y + heading_height + (row - offset) as u16,
             inner.width,
             1,
         );
@@ -246,6 +309,7 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
     if let Some(sidebar) = sidebar {
         details(frame, sidebar, games[app.selected], false);
     }
+    app.offset = offset;
 }
 
 fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool) {
@@ -254,13 +318,13 @@ fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool) {
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(""),
-            Line::from(game.title).bold(),
+            Line::from(game.title.as_str()).bold(),
             Line::from(""),
             Line::from(format!("{} {}", store.glyph, store.name)).fg(ACCENT),
             Line::from(game.platform).fg(QUIET),
             Line::from(format!("{glyph} {label}")).fg(color),
             Line::from(""),
-            Line::from(game.description),
+            Line::from(game.description.as_str()),
         ])
         .block(
             panel(focused)
@@ -270,6 +334,29 @@ fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool) {
         .wrap(Wrap { trim: true }),
         area,
     );
+}
+
+fn title_column(title: &str, width: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    let mut text = String::new();
+    let mut used = title.width();
+    if used <= width {
+        text.push_str(title);
+    } else {
+        used = 0;
+        for character in title.chars() {
+            let cells = character.width().unwrap_or(0);
+            if used + cells >= width {
+                break;
+            }
+            used += cells;
+            text.push(character);
+        }
+        text.push('…');
+        used += 1;
+    }
+    text.push_str(&" ".repeat(width - used));
+    text
 }
 
 fn display(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line<'_>>) {
