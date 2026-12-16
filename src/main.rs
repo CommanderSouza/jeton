@@ -2,9 +2,12 @@
 
 mod app;
 mod artwork;
+mod backends;
 mod demo;
 mod epic;
+mod gog;
 mod graphics;
+mod luna;
 mod ui;
 
 use std::{env, io, process::ExitCode, time::Duration};
@@ -48,18 +51,18 @@ fn run_app(result: io::Result<()>) -> ExitCode {
 }
 
 fn launch() -> io::Result<()> {
-    let (epic, _lock) = epic::Epic::new()?;
-    let mut app = app::App::live(epic.clone());
+    let (backends, _lock) = backends::Backends::new()?;
+    let mut app = app::App::live(backends.clone());
     loop {
         ratatui::run(|terminal| draw(terminal, &mut app))?;
-        let Some(operation) = app.operation.take() else {
+        let Some((service, operation)) = app.operation.take() else {
             return Ok(());
         };
-        let result = epic.run(&operation);
+        let result = backends.run(service, &operation);
         match operation {
             epic::Operation::Play(_) => {
                 app.notice = match result {
-                    Ok(()) => "▶ Epic launch requested".into(),
+                    Ok(()) => format!("▶ {} launch requested", service.label()),
                     Err(error) => error.to_string(),
                 };
             }
@@ -68,14 +71,17 @@ fn launch() -> io::Result<()> {
                     eprintln!("{error}");
                 }
                 pause()?;
-                app.refresh();
+                app.refresh(Some(service));
             }
             _ => {
                 if let Err(error) = result {
                     eprintln!("{error}");
                 }
                 pause()?;
-                app.load_cached();
+                app.load_cached(service);
+                if service == backends::Service::Luna {
+                    app.refresh(Some(service));
+                }
             }
         }
     }

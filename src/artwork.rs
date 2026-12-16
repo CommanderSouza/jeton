@@ -20,12 +20,12 @@ mod tests;
 
 const DEMO: &str = "demo:aster-circuit";
 const DEBOUNCE: Duration = Duration::from_millis(180);
-const MAX_BYTES: usize = 5 * 1024 * 1024;
+const MAX_BYTES: usize = 12 * 1024 * 1024;
 const CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Artwork {
-    selected: Option<(String, Instant)>,
+    selected: Option<(Vec<String>, Instant)>,
     worker: Option<(String, JoinHandle<Option<DynamicImage>>)>,
     recent: VecDeque<(String, Option<DynamicImage>)>,
     cache: Option<PathBuf>,
@@ -47,17 +47,21 @@ impl Artwork {
         }
     }
 
-    pub fn update(&mut self, url: Option<&str>) {
-        if self.selected.as_ref().map(|(url, _)| url.as_str()) != url {
-            self.selected = url.map(|url| (url.to_owned(), Instant::now()));
-            if let Some(index) = self
-                .recent
-                .iter()
-                .position(|(key, _)| Some(key.as_str()) == url)
+    pub fn update(&mut self, urls: Vec<String>) {
+        if self
+            .selected
+            .as_ref()
+            .map(|(urls, _)| urls.as_slice())
+            .unwrap_or_default()
+            != urls
+        {
+            let key = urls.first();
+            if let Some(index) = self.recent.iter().position(|(url, _)| Some(url) == key)
                 && let Some(entry) = self.recent.remove(index)
             {
                 self.recent.push_front(entry);
             }
+            self.selected = (!urls.is_empty()).then(|| (urls, Instant::now()));
         }
         if self
             .worker
@@ -68,15 +72,15 @@ impl Artwork {
             self.recent.push_front((key, worker.join().ok().flatten()));
             self.recent.truncate(8);
         }
-        if let Some((url, selected_at)) = &self.selected
+        if let Some((urls, selected_at)) = &self.selected
             && self.worker.is_none()
-            && self.cached(url).is_none()
-            && (url == DEMO || selected_at.elapsed() >= DEBOUNCE)
+            && self.cached(&urls[0]).is_none()
+            && (urls[0] == DEMO || selected_at.elapsed() >= DEBOUNCE)
         {
-            let requested = url.clone();
+            let requested = urls.clone();
             let cache = self.cache.clone();
             self.worker = Some((
-                url.clone(),
+                urls[0].clone(),
                 thread::spawn(move || load(&requested, cache.as_deref())),
             ));
         }
@@ -85,12 +89,16 @@ impl Artwork {
     pub fn pending(&self) -> bool {
         self.selected
             .as_ref()
-            .is_some_and(|(url, _)| self.cached(url).is_none())
+            .is_some_and(|(urls, _)| self.cached(&urls[0]).is_none())
+    }
+
+    pub fn retry_failed(&mut self) {
+        self.recent.retain(|(_, image)| image.is_some());
     }
 
     pub fn get(&self, url: &str) -> Option<&DynamicImage> {
         let (selected, _) = self.selected.as_ref()?;
-        if selected == url {
+        if selected[0] == url {
             self.cached(url).and_then(Option::as_ref)
         } else {
             None
@@ -115,7 +123,17 @@ pub fn permitted_url(url: &str) -> bool {
         && host
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-        && ["epicgames.com", "unrealengine.com"].iter().any(|domain| {
+        && [
+            "epicgames.com",
+            "unrealengine.com",
+            "media-amazon.com",
+            "ssl-images-amazon.com",
+            "gog-statics.com",
+            "gog.com",
+            "itch.zone",
+        ]
+        .iter()
+        .any(|domain| {
             host == *domain
                 || host
                     .strip_suffix(domain)
@@ -130,45 +148,96 @@ fn cache_name(url: &str) -> String {
     format!("{:x}.img", Sha256::digest(url.as_bytes()))
 }
 
-fn load(url: &str, cache: Option<&Path>) -> Option<DynamicImage> {
-    if url == DEMO {
+fn load(urls: &[String], cache: Option<&Path>) -> Option<DynamicImage> {
+    if urls.first().is_some_and(|url| url == DEMO) {
         return decode(include_bytes!("../assets/demo-cover.png"));
     }
-    if !permitted_url(url) {
-        return None;
-    }
-    let file = cache.map(|directory| directory.join(cache_name(url)));
-    if let Some(image) = file.as_deref().and_then(read_cached) {
+    let urls: Vec<_> = urls
+        .iter()
+        .filter(|url| permitted_url(url) || gog_product(url).is_some())
+        .collect();
+    if let Some(image) = cache.and_then(|directory| {
+        urls.iter()
+            .find_map(|url| read_cached(&directory.join(cache_name(url))))
+    }) {
         return Some(image);
     }
-    let output = Command::new("curl")
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--globoff",
-            "--proto",
-            "=https",
-            "--connect-timeout",
-            "4",
-            "--max-time",
-            "8",
-            "--max-filesize",
-        ])
-        .arg(MAX_BYTES.to_string())
-        .args(["--", url])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    urls.into_iter().find_map(|url| {
+        let bytes = match gog_product(url) {
+            Some(id) => gog_cover(id),
+            None => download(url),
+        }?;
+        let image = decode(&bytes)?;
+        if let Some(directory) = cache {
+            store_cached(&directory.join(cache_name(url)), &bytes);
+        }
+        Some(image)
+    })
+}
+
+fn gog_product(key: &str) -> Option<&str> {
+    let id = key.strip_prefix("gog:")?;
+    (!id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+}
+
+fn gog_cover(id: &str) -> Option<Vec<u8>> {
+    let response = download(&format!("https://api.gog.com/v2/games/{id}?locale=en-US"))?;
+    let product: serde_json::Value = serde_json::from_slice(&response).ok()?;
+    ["boxArtImage", "galaxyBackgroundImage", "backgroundImage"]
+        .into_iter()
+        .find_map(|kind| {
+            let url = product["_links"][kind]["href"].as_str()?;
+            permitted_url(url).then(|| download(url)).flatten()
+        })
+}
+
+fn download(url: &str) -> Option<Vec<u8>> {
+    let mut current = url.to_owned();
+    for _ in 0..3 {
+        let mut output = Command::new("curl")
+            .args([
+                "-q",
+                "--fail",
+                "--silent",
+                "--globoff",
+                "--proto",
+                "=https",
+                "--connect-timeout",
+                "4",
+                "--max-time",
+                "8",
+                "--max-filesize",
+            ])
+            .arg(MAX_BYTES.to_string())
+            .args([
+                "--write-out",
+                "\n%{http_code} %{redirect_url}",
+                "--",
+                &current,
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let marker = output.stdout.iter().rposition(|byte| *byte == b'\n')?;
+        let (status, redirect) = std::str::from_utf8(&output.stdout[marker + 1..])
+            .ok()?
+            .split_once(' ')?;
+        match status {
+            "200" => {
+                output.stdout.truncate(marker);
+                return Some(output.stdout);
+            }
+            "301" | "302" | "303" | "307" | "308" if permitted_url(redirect) => {
+                current = redirect.to_owned();
+            }
+            _ => return None,
+        }
     }
-    let image = decode(&output.stdout)?;
-    if let Some(file) = file {
-        store_cached(&file, &output.stdout);
-    }
-    Some(image)
+    None
 }
 
 fn read_cached(path: &Path) -> Option<DynamicImage> {

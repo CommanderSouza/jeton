@@ -30,7 +30,27 @@ image from `${XDG_CACHE_HOME:-$HOME/.cache}/jeton/covers/` on later runs. The ca
 to 512 MiB and evicts least recently used covers first.
 
 Cover art and the transparent store logos use Kitty's graphics protocol. In other terminals or
-inside tmux, Jeton keeps the text view. The Kitty desktop entry opens outside tmux.
+when no Kitty client is attached, Jeton keeps the text view. Images also work inside tmux when
+its client is Kitty. The Kitty desktop entry opens outside tmux.
+
+## Amazon Luna and GOG
+
+Select a store card in **Settings** to sign in, or use `e` for Epic, `a` for Amazon Luna and `g`
+for GOG. `F5` refreshes signed-in stores. Games from all connected stores appear in one library.
+
+- **Amazon Luna:** Nile handles browser sign-in, owned Amazon PC games, updates and launch
+  arguments. This does not include Luna cloud streaming. Use `nile` on `PATH` or set `JETON_NILE`;
+  the AUR package is `nile-git`. Downloads go to `~/Games/Jeton/Luna`.
+- **GOG:** LGOGDownloader 3.21+ handles browser sign-in, the library and Galaxy Windows builds.
+  `gogdl` handles game launch through umu. Install `lgogdownloader` and `heroic-gogdl` from the
+  AUR, or set `JETON_LGOGDOWNLOADER` and `JETON_GOGDL` to their executables.
+  GOG games go to `~/Games/Jeton/GOG`. Press `i` on an installed GOG game to apply the latest
+  build; Jeton does not query each GOG title for updates during a library refresh.
+
+Each backend uses a separate Jeton profile. Jeton asks before downloading or deleting Amazon and
+GOG games. The game-specific Proton prefixes are retained on uninstall.
+On CachyOS, Jeton can use Heroic's packaged Legendary, Nile and gogdl binaries when the
+standalone commands are absent. LGOGDownloader must be installed separately.
 
 `JETON_LEGENDARY` can point to a compatible Legendary binary; `JETON_PROTON` can override
 the default `GE-Proton` with a full Proton directory path.
@@ -48,14 +68,13 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.4.0/ -o packaging/arch/jeton-0.4.0.tar.gz HEAD
+git archive --prefix=jeton-0.5.0/ -o packaging/arch/jeton-0.5.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 
 ## Store integrations
 
-Epic is the first live integration. itch.io through butlerd, GOG through gogdl, and Amazon Games
-through Nile are planned. Existing Heroic installs and cloud saves are not imported yet.
+itch.io through butlerd is planned. Existing Heroic installs and cloud saves are not imported yet.
 
 ## License
 
@@ -76,3 +95,6 @@ Thanks to these open source projects:
   Epic account, library, installs and launch arguments.
 - [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) (GPL-3.0-or-later):
   Proton runtime for games outside Steam.
+- [Nile](https://github.com/imLinguin/nile) (GPL-3.0): Amazon Games backend.
+- [LGOGDownloader](https://github.com/Sude-/lgogdownloader) (WTFPL): GOG library and Galaxy builds.
+- [gogdl](https://github.com/Heroic-Games-Launcher/heroic-gogdl) (GPL-3.0): GOG launch helper.

@@ -13,6 +13,7 @@ use ratatui::{
 use crate::{
     app::{Action, App, Tab},
     artwork::Artwork,
+    backends::Service,
     demo::STORES,
     epic::{Game, Status},
     graphics::{Graphics, Slot},
@@ -88,14 +89,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             content,
             " ⇅ Downloads ",
             vec![
-                Line::from(if app.epic.is_some() {
-                    "  Legendary shows Epic transfers."
+                Line::from(if app.backends.is_some() {
+                    "  Store backends show transfer progress."
                 } else {
                     "  The queue is empty."
                 })
                 .bold(),
                 Line::from(""),
-                Line::from(if app.epic.is_some() {
+                Line::from(if app.backends.is_some() {
                     "  Return to Jeton when the transfer finishes."
                 } else {
                     "  Install and update jobs will appear here."
@@ -126,14 +127,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             actions.insert(1, shortcut("Enter", "Details", Action::Details));
         }
     }
-    if app.epic.is_some() {
-        if app.tab == Tab::Settings {
-            let label = if app.account.is_signed_in() {
-                "Re-auth Epic"
-            } else {
-                "Epic sign in"
+    if app.backends.is_some() {
+        if app.tab == Tab::Settings
+            && let Some(service) = Service::from_index(app.focused_store)
+        {
+            let label = match service {
+                Service::Epic => "Epic login",
+                Service::Luna => "Luna login",
+                Service::Gog => "GOG login",
             };
-            actions.insert(0, shortcut("l", label, Action::Login));
+            actions.insert(0, shortcut("l", label, Action::Login(service)));
         }
         if app.tab != Tab::Downloads && area.width >= 58 {
             actions.insert(0, shortcut("F5", "Sync", Action::Sync));
@@ -151,7 +154,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             };
             actions.insert(0, primary);
             if area.width >= 87 {
-                if game.status == Status::Update {
+                if game.status == Status::Update
+                    || (game.store == Service::Gog as usize && game.status == Status::Installed)
+                {
                     actions.insert(1, shortcut("i", "Update", Action::Install));
                 }
                 if game.status != Status::Available {
@@ -184,12 +189,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Line::from("  /           Filter games"),
                 Line::from("  Enter       Game details"),
                 Line::from("  Esc         Back / clear"),
-                if app.epic.is_some() {
-                    Line::from("  F5 sync / l Epic sign in")
+                if app.backends.is_some() {
+                    Line::from("  F5 sync / l store sign-in")
                 } else {
                     Line::from("  ? / F1      Help")
                 },
-                if app.epic.is_some() {
+                if app.backends.is_some() {
                     Line::from("  p play / i install / u remove")
                 } else {
                     Line::from("  q           Quit")
@@ -347,10 +352,15 @@ fn details(
     }
     let image = game
         .artwork
-        .as_deref()
+        .first()
+        .map(String::as_str)
         .filter(|_| graphics.enabled())
         .and_then(|url| artwork.get(url).map(|image| (url, image)));
-    let cover_height = if image.is_some() && inner.width >= 22 {
+    let show_cover = graphics.enabled()
+        && frame.area().height >= 21
+        && inner.width >= 22
+        && !game.artwork.is_empty();
+    let cover_height = if image.is_some() && show_cover {
         inner.height.saturating_sub(9 + fields.len() as u16).min(22)
     } else {
         0
@@ -376,6 +386,16 @@ fn details(
     if let Some((url, image)) = image.filter(|_| cover_height >= 2) {
         graphics.draw(frame, Slot::Cover, cover, url, image);
         fields.insert(0, Line::from(""));
+    } else if show_cover && inner.height >= 12 && image.is_none() {
+        fields.insert(
+            0,
+            Line::from(if artwork.pending() {
+                "Loading cover…"
+            } else {
+                "Cover unavailable"
+            })
+            .fg(QUIET),
+        );
     }
     if !game.description.is_empty() {
         if !fields.is_empty() {

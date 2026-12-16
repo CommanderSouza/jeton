@@ -13,6 +13,7 @@ use ratatui::{
 
 use crate::{
     app::{Action, App},
+    backends::Service,
     demo::STORES,
     epic::Account,
     graphics::{Graphics, Slot},
@@ -50,44 +51,48 @@ pub fn draw(
     let inner = border.inner(area);
     frame.render_widget(border, area);
 
-    let can_sign_in = app.epic.is_some() && !app.account.is_signed_in() && !app.busy();
-    let (epic, epic_color, name) = if app.epic.is_none() {
-        ("◇ Demo", QUIET, None)
-    } else {
-        match &app.account {
-            Account::Unknown => ("○ Status unavailable", Color::Yellow, None),
-            Account::SignedOut => ("○ Not signed in", QUIET, None),
-            Account::Saved(name) => (
-                if inner.width >= 101 {
-                    "● Signed in · saved session"
+    let rows = std::array::from_fn::<_, 4, _>(|index| {
+        let service = Service::from_index(index);
+        let count = app.store_game_count(index);
+        let (state, color, name, action) = match (app.backends.as_ref(), service) {
+            (_, None) => ("◇ Planned", QUIET, None, None),
+            (None, _) => ("◇ Demo", QUIET, None, None),
+            (Some(_), Some(service)) => {
+                let (state, color, name) = match &app.accounts[index] {
+                    Account::Unknown => ("○ Status unavailable", Color::Yellow, None),
+                    Account::SignedOut => ("○ Not signed in", QUIET, None),
+                    Account::Saved(name) => ("● Signed in", Color::Green, name.as_deref()),
+                    Account::Connected(name) => ("● Connected", Color::Green, name.as_deref()),
+                };
+                let action = if app.accounts[index].is_signed_in() || app.busy() {
+                    Action::FocusStore(service)
                 } else {
-                    "● Signed in"
-                },
-                Color::Green,
-                name.as_deref(),
-            ),
-            Account::Connected(name) => ("● Connected", Color::Green, name.as_deref()),
-        }
-    };
-    let count = app.epic_game_count();
-    let epic_subtitle = match name {
-        Some(name) if count > 0 => format!("{name} · {count} games"),
-        Some(name) => name.to_owned(),
-        None if count > 0 => format!("{count} games in library"),
-        None if can_sign_in => "l  Sign in to Epic".into(),
-        None => "Epic Games Store".into(),
-    };
+                    Action::Login(service)
+                };
+                (state, color, name, Some(action))
+            }
+        };
+        let subtitle = match name {
+            Some(name) if count > 0 => format!("{name} · {count} games"),
+            Some(name) => name.to_owned(),
+            None if count > 0 => format!("{count} games in library"),
+            None => [
+                "Epic Games Store",
+                "Amazon Games library",
+                "DRM-free games",
+                "Indie games and bundles",
+            ][index]
+                .into(),
+        };
+        (state, color, subtitle, action)
+    });
 
     if inner.height < 15 || inner.width < 76 {
         let lines: Vec<_> = STORES
             .iter()
             .enumerate()
             .map(|(index, store)| {
-                let (label, color) = if index == 0 {
-                    (epic, epic_color)
-                } else {
-                    ("◇ Planned", QUIET)
-                };
+                let (label, color, _, _) = rows[index];
                 Line::from(vec![
                     Span::raw(format!(" {} {:<8} ", store.glyph, store.name))
                         .fg(COLORS[index])
@@ -97,13 +102,20 @@ pub fn draw(
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), inner);
-        if can_sign_in && inner.height > 0 {
-            targets.add(Rect { height: 1, ..inner }, Action::Login);
+        for (index, (_, _, _, action)) in
+            rows.into_iter().enumerate().take(usize::from(inner.height))
+        {
+            if let Some(action) = action {
+                targets.add(
+                    Rect::new(inner.x, inner.y + index as u16, inner.width, 1),
+                    action,
+                );
+            }
         }
         return;
     }
 
-    let [top, bottom, _] = Layout::vertical([
+    let [top, bottom, remaining] = Layout::vertical([
         Constraint::Length(7),
         Constraint::Length(7),
         Constraint::Min(0),
@@ -113,15 +125,14 @@ pub fn draw(
         Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(top);
     let [gog_area, itch_area] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Fill(1)]).areas(bottom);
-    let cards = [
-        (epic_area, epic, epic_color, epic_subtitle.as_str()),
-        (luna_area, "◇ Planned", QUIET, "Amazon Games library"),
-        (gog_area, "◇ Planned", QUIET, "DRM-free games"),
-        (itch_area, "◇ Planned", QUIET, "Indie games and bundles"),
-    ];
-    for (index, (area, state, color, subtitle)) in cards.into_iter().enumerate() {
+    for (index, (area, (state, color, subtitle, action))) in
+        [epic_area, luna_area, gog_area, itch_area]
+            .into_iter()
+            .zip(rows)
+            .enumerate()
+    {
         let title = ["Epic Games", "Amazon Luna", "GOG", "itch.io"][index];
-        let block = panel(false)
+        let block = panel(action.is_some() && index == app.focused_store)
             .title(format!(" {title} "))
             .padding(Padding::horizontal(1));
         let inside = block.inner(area);
@@ -147,8 +158,14 @@ pub fn draw(
             ]),
             text,
         );
+        if let Some(action) = action {
+            targets.add(area, action);
+        }
     }
-    if can_sign_in {
-        targets.add(epic_area, Action::Login);
+    if !graphics.enabled() {
+        frame.render_widget(
+            Paragraph::new("Artwork requires Kitty graphics.").fg(QUIET),
+            remaining,
+        );
     }
 }

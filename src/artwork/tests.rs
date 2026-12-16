@@ -7,7 +7,14 @@ fn cached_cover_survives_restart_without_refetching() {
     let file = temp.path().join(cache_name(url));
     let bytes = include_bytes!("../../assets/demo-cover.png");
     store_cached(&file, bytes);
-    let cover = load(url, Some(temp.path())).unwrap();
+    let cover = load(
+        &[
+            "https://cdn2.unrealengine.com/unused.png".into(),
+            url.into(),
+        ],
+        Some(temp.path()),
+    )
+    .unwrap();
     assert_eq!((cover.width(), cover.height()), (960, 540));
     assert_eq!(fs::read(file).unwrap(), bytes);
     assert_ne!(

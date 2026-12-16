@@ -123,8 +123,11 @@ pub fn library() -> Vec<Game> {
                 String::new()
             },
             size: None,
-            artwork: (game.title == "Aster Circuit").then(|| "demo:aster-circuit".into()),
-            epic_id: None,
+            artwork: (game.title == "Aster Circuit")
+                .then(|| "demo:aster-circuit".into())
+                .into_iter()
+                .collect(),
+            id: None,
         })
         .collect()
 }

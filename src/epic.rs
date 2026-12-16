@@ -32,8 +32,8 @@ pub struct Game {
     pub release: String,
     pub version: String,
     pub size: Option<u64>,
-    pub artwork: Option<String>,
-    pub epic_id: Option<String>,
+    pub artwork: Vec<String>,
+    pub id: Option<String>,
 }
 
 #[derive(Default)]
@@ -247,20 +247,20 @@ impl Epic {
     }
 
     fn command(&self) -> Command {
-        let binary = env::var_os("JETON_LEGENDARY").unwrap_or_else(|| "legendary".into());
+        let binary = crate::backends::heroic_helper("legendary", "JETON_LEGENDARY");
         let mut command = Command::new(binary);
         command.env("LEGENDARY_CONFIG_PATH", self.root.join("legendary"));
         command
     }
 }
 
-fn absolute_env(key: &str) -> Option<PathBuf> {
+pub(crate) fn absolute_env(key: &str) -> Option<PathBuf> {
     env::var_os(key)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
 }
 
-fn check_umu() -> io::Result<()> {
+pub(crate) fn check_umu() -> io::Result<()> {
     let found = env::var_os("PATH").is_some_and(|path| {
         env::split_paths(&path).any(|directory| {
             fs::metadata(directory.join("umu-run")).is_ok_and(|metadata| {
@@ -345,8 +345,8 @@ fn library(owned: Vec<Owned>, installed: Vec<Installed>) -> Vec<Game> {
                 size: local
                     .map(|install| install.install_size)
                     .filter(|size| *size != 0),
-                artwork: cover_url(catalog.key_images.as_deref().unwrap_or_default()),
-                epic_id: Some(game.app_name),
+                artwork: cover_urls(catalog.key_images.as_deref().unwrap_or_default()),
+                id: Some(game.app_name),
             }
         })
         .collect();
@@ -354,7 +354,7 @@ fn library(owned: Vec<Owned>, installed: Vec<Installed>) -> Vec<Game> {
     games
 }
 
-fn single_line(text: &str) -> String {
+pub(crate) fn single_line(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -363,7 +363,7 @@ fn single_line(text: &str) -> String {
         .collect()
 }
 
-fn plain_description(text: &str) -> String {
+pub(crate) fn plain_description(text: &str) -> String {
     let mut plain = String::new();
     let mut in_tag = false;
     for character in text.chars() {
@@ -391,28 +391,30 @@ fn valid_date(date: &str) -> bool {
         })
 }
 
-fn cover_url(images: &[KeyImage]) -> Option<String> {
-    [
-        "DieselGameBox",
+fn cover_urls(images: &[KeyImage]) -> Vec<String> {
+    let mut covers: Vec<String> = Vec::new();
+    for kind in [
         "OfferImageWide",
+        "DieselGameBox",
         "DieselStoreFrontWide",
         "DieselGameBoxTall",
         "OfferImageTall",
         "DieselStoreFrontTall",
         "Thumbnail",
-    ]
-    .into_iter()
-    .find_map(|kind| {
-        images
+    ] {
+        if let Some(url) = images
             .iter()
             .filter(|image| image.kind.as_deref() == Some(kind))
             .filter_map(|image| image.url.as_ref())
-            .find(|url| crate::artwork::permitted_url(url))
-            .cloned()
-    })
+            .find(|url| crate::artwork::permitted_url(url) && !covers.contains(*url))
+        {
+            covers.push(url.clone());
+        }
+    }
+    covers
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id
             .bytes()

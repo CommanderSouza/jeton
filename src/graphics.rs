@@ -5,6 +5,7 @@ use std::{
     env,
     hash::BuildHasher,
     io::{self, Write},
+    process::{Command, Stdio},
 };
 
 use image::{
@@ -55,11 +56,22 @@ pub struct Graphics {
 
 impl Graphics {
     pub fn new() -> Self {
-        let kitty = env::var_os("KITTY_WINDOW_ID").is_some()
-            || env::var("TERM").as_deref() == Ok("xterm-kitty");
-        let tmux =
-            env::var_os("TMUX").is_some() || env::var("TERM_PROGRAM").as_deref() == Ok("tmux");
-        let picker = (kitty && !tmux)
+        let kitty = match env::var_os("TMUX_PANE") {
+            Some(pane) => Command::new("tmux")
+                .args(["display-message", "-p", "-t"])
+                .arg(pane)
+                .arg("#{client_termname}")
+                .stderr(Stdio::null())
+                .output()
+                .is_ok_and(|output| {
+                    output.status.success() && output.stdout.starts_with(b"xterm-kitty")
+                }),
+            None => {
+                env::var_os("KITTY_WINDOW_ID").is_some()
+                    || env::var("TERM").as_deref() == Ok("xterm-kitty")
+            }
+        };
+        let picker = kitty
             .then(Picker::from_query_stdio)
             .and_then(Result::ok)
             .filter(|picker| picker.protocol_type() == ProtocolType::Kitty);
@@ -122,7 +134,7 @@ impl Graphics {
             let compress = picker
                 .capabilities()
                 .contains(&Capability::KittyCompression);
-            let Ok(protocol) = Kitty::new(image, size, id, false, compress) else {
+            let Ok(protocol) = Kitty::new(image, size, id, picker.tmux_detected(), compress) else {
                 return;
             };
             if let Some(old) = entry.replace(Placement {
@@ -161,8 +173,16 @@ impl Graphics {
             return Ok(());
         }
         let mut stdout = io::stdout().lock();
+        let tmux = self.picker.as_ref().is_some_and(Picker::tmux_detected);
         for id in self.retired.drain(..) {
-            write!(stdout, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+            if tmux {
+                write!(
+                    stdout,
+                    "\x1bPtmux;\x1b\x1b_Ga=d,d=I,i={id},q=2\x1b\x1b\\\x1b\\"
+                )?;
+            } else {
+                write!(stdout, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\")?;
+            }
         }
         stdout.flush()
     }

@@ -60,10 +60,10 @@ fn catalog_keeps_safe_cover_and_text_with_legacy_cache_compatibility() {
     assert_eq!(games[0].description, "Play & explore");
     assert_eq!(games[0].release, "2025-09-18");
     assert_eq!(
-        games[0].artwork.as_deref(),
+        games[0].artwork.first().map(String::as_str),
         Some("https://cdn2.unrealengine.com/art.jpg")
     );
-    assert!(games[1].artwork.is_none());
+    assert!(games[1].artwork.is_empty());
 }
 
 #[test]

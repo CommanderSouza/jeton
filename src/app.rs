@@ -12,8 +12,9 @@ use ratatui::{
 
 use crate::{
     artwork::Artwork,
+    backends::{Backends, Service},
     demo::{self, STORES},
-    epic::{Account, Epic, Game, Operation, Status},
+    epic::{Account, Game, Operation, Status},
     ui::Targets,
 };
 
@@ -46,7 +47,8 @@ pub enum Action {
     Help,
     Back,
     Quit,
-    Login,
+    Login(Service),
+    FocusStore(Service),
     Sync,
     Play,
     Install,
@@ -63,13 +65,20 @@ pub struct App {
     pub details: bool,
     pub help: bool,
     pub quit: bool,
-    pub operation: Option<Operation>,
+    pub operation: Option<(Service, Operation)>,
     pub notice: String,
-    pub epic: Option<Epic>,
-    pub account: Account,
+    pub backends: Option<Backends>,
+    pub accounts: [Account; Service::ALL.len()],
+    pub focused_store: usize,
     pub artwork: Artwork,
     games: Vec<Game>,
-    sync: Option<JoinHandle<(io::Result<Vec<Game>>, Account)>>,
+    sync: Option<JoinHandle<Vec<Refresh>>>,
+}
+
+struct Refresh {
+    service: Service,
+    games: io::Result<Vec<Game>>,
+    account: Account,
 }
 
 impl App {
@@ -81,32 +90,34 @@ impl App {
         }
     }
 
-    pub fn live(epic: Epic) -> Self {
+    pub fn live(backends: Backends) -> Self {
         let mut app = Self {
-            account: epic.account(),
-            epic: Some(epic),
+            accounts: Service::ALL.map(|service| backends.account(service)),
+            backends: Some(backends),
             artwork: Artwork::live(),
             ..Self::default()
         };
-        let needs_metadata = app.load_cached();
-        if needs_metadata && app.account.is_signed_in() {
-            app.refresh();
+        let needs_metadata = app.load_cached(Service::Epic);
+        app.load_cached(Service::Luna);
+        app.load_cached(Service::Gog);
+        if needs_metadata && app.accounts[0].is_signed_in() {
+            app.refresh(Some(Service::Epic));
         } else if app.notice.is_empty() {
-            app.notice = if app.account.is_signed_in() {
-                "● Epic sign-in saved · F5 to refresh"
+            app.notice = if app.accounts.iter().any(Account::is_signed_in) {
+                "● Store sign-in saved · F5 to refresh"
             } else {
-                "Open Settings to sign in to Epic"
+                "Open Settings to sign in to a store"
             }
             .into();
         }
         app
     }
 
-    pub fn load_cached(&mut self) -> bool {
-        if let Some(epic) = &self.epic {
-            match epic.cached() {
+    pub fn load_cached(&mut self, service: Service) -> bool {
+        if let Some(backends) = &self.backends {
+            match backends.cached(service) {
                 Ok((games, needs_metadata)) => {
-                    self.replace_library(games);
+                    self.replace_library(service, games);
                     return needs_metadata;
                 }
                 Err(error) => self.notice = error.to_string(),
@@ -115,29 +126,55 @@ impl App {
         false
     }
 
-    fn replace_library(&mut self, games: Vec<Game>) {
+    fn replace_library(&mut self, service: Service, games: Vec<Game>) {
         let selected = self
             .games()
             .get(self.selected)
-            .and_then(|game| game.epic_id.clone());
-        self.games = games;
+            .and_then(|game| game.id.clone().map(|id| (game.store, id)));
+        self.games.retain(|game| game.store != service as usize);
+        self.games.extend(games);
+        self.games
+            .sort_by_cached_key(|game| game.title.to_lowercase());
         self.select_first();
-        if let Some(id) = selected {
+        if let Some((store, id)) = selected {
             self.selected = self
                 .games()
                 .iter()
-                .position(|game| game.epic_id.as_ref() == Some(&id))
+                .position(|game| game.store == store && game.id.as_ref() == Some(&id))
                 .unwrap_or(0);
         }
         self.details &= !self.games().is_empty();
     }
 
-    pub fn refresh(&mut self) {
-        if let Some(epic) = self.epic.clone().filter(|_| self.sync.is_none()) {
-            self.notice = "⇅ Refreshing Epic library…".into();
+    pub fn refresh(&mut self, requested: Option<Service>) {
+        if let Some(backends) = self.backends.clone().filter(|_| self.sync.is_none()) {
+            let services: Vec<_> = Service::ALL
+                .into_iter()
+                .filter(|service| {
+                    requested.map_or_else(
+                        || self.accounts[*service as usize].is_signed_in(),
+                        |wanted| *service == wanted,
+                    )
+                })
+                .collect();
+            if services.is_empty() {
+                self.notice = "Sign in from Settings before refreshing the library.".into();
+                return;
+            }
+            self.notice = "⇅ Refreshing store libraries…".into();
             self.sync = Some(thread::spawn(move || {
-                let result = epic.sync();
-                (result, epic.account())
+                services
+                    .into_iter()
+                    .map(|service| {
+                        let games = backends.sync(service);
+                        let account = backends.account(service);
+                        Refresh {
+                            service,
+                            games,
+                            account,
+                        }
+                    })
+                    .collect()
             }));
         }
     }
@@ -152,25 +189,41 @@ impl App {
         }
         if let Some(job) = self.sync.take() {
             match job.join() {
-                Ok((Ok(games), account)) => {
-                    let name = match account {
-                        Account::Saved(name) => name,
-                        _ => None,
-                    };
-                    self.account = Account::Connected(name);
-                    self.notice = format!("● Epic library refreshed · {} games", games.len());
-                    self.replace_library(games);
-                }
-                Ok((Err(error), account)) => {
-                    self.account = match (account, std::mem::take(&mut self.account)) {
-                        (Account::Unknown, Account::Connected(name) | Account::Saved(name)) => {
-                            Account::Saved(name)
+                Ok(results) => {
+                    let mut notices = Vec::new();
+                    for Refresh {
+                        service,
+                        games,
+                        account,
+                    } in results
+                    {
+                        let label = service.label();
+                        let previous = &mut self.accounts[service as usize];
+                        match games {
+                            Ok(games) => {
+                                let name = match account {
+                                    Account::Saved(name) => name,
+                                    _ => None,
+                                };
+                                *previous = Account::Connected(name);
+                                notices.push(format!("● {label}: {} games", games.len()));
+                                self.replace_library(service, games);
+                            }
+                            Err(error) => {
+                                *previous = match (account, std::mem::take(previous)) {
+                                    (
+                                        Account::Unknown,
+                                        Account::Connected(name) | Account::Saved(name),
+                                    ) => Account::Saved(name),
+                                    (account, _) => account,
+                                };
+                                notices.push(format!("{label}: {error}"));
+                            }
                         }
-                        (account, _) => account,
-                    };
-                    self.notice = error.to_string();
+                    }
+                    self.notice = notices.join(" · ");
                 }
-                Err(_) => self.notice = "Epic sync stopped unexpectedly.".into(),
+                Err(_) => self.notice = "Store refresh stopped unexpectedly.".into(),
             }
         }
     }
@@ -186,10 +239,10 @@ impl App {
             .collect()
     }
 
-    pub fn epic_game_count(&self) -> usize {
+    pub fn store_game_count(&self, store: usize) -> usize {
         self.games
             .iter()
-            .filter(|game| game.epic_id.is_some())
+            .filter(|game| game.store == store && game.id.is_some())
             .count()
     }
 
@@ -202,11 +255,12 @@ impl App {
         {
             self.games()
                 .get(self.selected)
-                .and_then(|game| game.artwork.clone())
+                .map(|game| game.artwork.clone())
+                .unwrap_or_default()
         } else {
-            None
+            Vec::new()
         };
-        self.artwork.update(url.as_deref());
+        self.artwork.update(url);
     }
 
     pub fn handle(&mut self, event: Event, targets: &Targets) {
@@ -273,7 +327,24 @@ impl App {
             KeyCode::Char('/') => self.apply(Action::Filter),
             KeyCode::Enter => self.apply(Action::Details),
             KeyCode::F(5) => self.apply(Action::Sync),
-            KeyCode::Char('l') => self.apply(Action::Login),
+            KeyCode::Char('l') if let Some(service) = Service::from_index(self.focused_store) => {
+                self.apply(Action::Login(service))
+            }
+            KeyCode::Left | KeyCode::Up if self.tab == Tab::Settings => {
+                self.focused_store = self.focused_store.saturating_sub(1)
+            }
+            KeyCode::Right | KeyCode::Down if self.tab == Tab::Settings => {
+                self.focused_store = (self.focused_store + 1).min(Service::ALL.len() - 1)
+            }
+            KeyCode::Char('e') if self.tab == Tab::Settings => {
+                self.apply(Action::Login(Service::Epic))
+            }
+            KeyCode::Char('a') if self.tab == Tab::Settings => {
+                self.apply(Action::Login(Service::Luna))
+            }
+            KeyCode::Char('g') if self.tab == Tab::Settings => {
+                self.apply(Action::Login(Service::Gog))
+            }
             KeyCode::Char('p') => self.apply(Action::Play),
             KeyCode::Char('i') => self.apply(Action::Install),
             KeyCode::Char('u') => self.apply(Action::Uninstall),
@@ -313,33 +384,44 @@ impl App {
                 self.select_first();
             }
             Action::Quit if self.busy() => {
-                self.notice = "Wait for Epic refresh to finish before quitting.".into()
+                self.notice = "Wait for the store refresh to finish before quitting.".into()
             }
             Action::Quit => self.quit = true,
-            Action::Login if self.tab == Tab::Settings && self.epic.is_some() && !self.busy() => {
-                self.operation = Some(Operation::Login);
+            Action::Login(service)
+                if self.tab == Tab::Settings && self.backends.is_some() && !self.busy() =>
+            {
+                self.focused_store = service as usize;
+                self.operation = Some((service, Operation::Login));
             }
-            Action::Sync => self.refresh(),
+            Action::FocusStore(service) => self.focused_store = service as usize,
+            Action::Sync => {
+                self.artwork.retry_failed();
+                self.refresh(None);
+            }
             Action::Play | Action::Install | Action::Uninstall
                 if self.tab == Tab::Library && !self.busy() =>
             {
                 self.operation = self.games().get(self.selected).and_then(|game| {
-                    let id = game.epic_id.clone()?;
-                    match action {
+                    let service = Service::from_index(game.store)?;
+                    let id = game.id.clone()?;
+                    let operation = match action {
                         Action::Play if game.status != Status::Available => {
                             Some(Operation::Play(id))
                         }
                         Action::Install if game.status == Status::Available => {
                             Some(Operation::Install(id))
                         }
-                        Action::Install if game.status == Status::Update => {
+                        Action::Install
+                            if game.status == Status::Update || service == Service::Gog =>
+                        {
                             Some(Operation::Update(id))
                         }
                         Action::Uninstall if game.status != Status::Available => {
                             Some(Operation::Uninstall(id))
                         }
                         _ => None,
-                    }
+                    }?;
+                    Some((service, operation))
                 });
             }
             _ => {}
