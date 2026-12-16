@@ -107,6 +107,23 @@ pub fn library() -> Vec<Game> {
             platform: game.platform,
             status: game.status,
             description: game.description.into(),
+            developer: if game.title == "Aster Circuit" {
+                "Copper Orbit".into()
+            } else {
+                String::new()
+            },
+            release: if game.title == "Aster Circuit" {
+                "2025-09-18".into()
+            } else {
+                String::new()
+            },
+            version: if game.title == "Aster Circuit" {
+                "1.4.2".into()
+            } else {
+                String::new()
+            },
+            size: None,
+            artwork: (game.title == "Aster Circuit").then(|| "demo:aster-circuit".into()),
             epic_id: None,
         })
         .collect()

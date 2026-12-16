@@ -18,10 +18,15 @@ mise exec -- cargo run --locked
 ```
 
 In **Settings** (`3`), select **Epic sign in** (`l`) and follow Legendary's browser login
-instructions in the terminal. Jeton refreshes the library when you return. Use `F5` to sync again.
+instructions in the terminal. The Epic card shows your account, saved sign-in on restart, and
+**Connected** after a successful refresh. Use `F5` to sync again.
 Select a game and press `i` to install or update, `p` to play, or `u` to uninstall. Legendary
 shows its own prompts and transfer progress in the terminal; Jeton does not auto-confirm them.
 Uninstall leaves the per-game Wine prefix in place.
+
+Game details show Epic's description, developer, release information, build, and installed size
+when available. Jeton uses `curl` to fetch cover art for the selected game from Epic's CDNs.
+Artwork is rendered with terminal colour cells and cached in memory during the session.
 
 `JETON_LEGENDARY` can point to a compatible Legendary binary; `JETON_PROTON` can override
 the default `GE-Proton` with a full Proton directory path.
@@ -39,7 +44,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.2.0/ -o packaging/arch/jeton-0.2.0.tar.gz HEAD
+git archive --prefix=jeton-0.3.0/ -o packaging/arch/jeton-0.3.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 

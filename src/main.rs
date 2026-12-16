@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod app;
+mod artwork;
 mod demo;
 mod epic;
 mod ui;
@@ -90,9 +91,11 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> io::Resu
     execute!(io::stdout(), EnableMouseCapture)?;
     while !app.quit && app.operation.is_none() {
         app.collect_sync();
+        let size = terminal.size()?;
+        app.update_artwork(size.width, size.height);
         let mut targets = ui::Targets::default();
         terminal.draw(|frame| ui::draw(frame, app, &mut targets))?;
-        if !app.busy() || event::poll(Duration::from_millis(120))? {
+        if !(app.busy() || app.artwork.pending()) || event::poll(Duration::from_millis(120))? {
             app.handle(event::read()?, &targets);
         }
     }

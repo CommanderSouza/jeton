@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod stores;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
 use crate::{
     app::{Action, App, Tab},
+    artwork::{self, Artwork},
     demo::STORES,
     epic::{Game, Status},
 };
@@ -99,30 +102,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
                 .fg(QUIET),
             ],
         ),
-        Tab::Settings => {
-            let mut lines = vec![
-                Line::from("  STORE CONNECTIONS").fg(ACCENT).bold(),
-                Line::from(""),
-            ];
-            lines.extend(STORES.iter().map(|store| {
-                Line::from(vec![
-                    Span::styled(
-                        format!("  {} {:<8} ", store.glyph, store.name),
-                        Style::new().bold(),
-                    ),
-                    Span::raw(store.backend),
-                    Span::styled(
-                        if store.name == "Epic" && app.epic.is_some() {
-                            " · l Sign in"
-                        } else {
-                            " · Planned"
-                        },
-                        Style::new().fg(QUIET),
-                    ),
-                ])
-            }));
-            display(frame, content, " ⚙ Settings ", lines);
-        }
+        Tab::Settings => stores::draw(frame, content, app, targets),
     }
 
     let message = if app.filtering || (app.tab == Tab::Library && !app.filter.is_empty()) {
@@ -147,7 +127,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets) {
     }
     if app.epic.is_some() {
         if app.tab == Tab::Settings {
-            actions.insert(0, shortcut("l", "Epic sign in", Action::Login));
+            let label = if app.account.is_signed_in() {
+                "Re-auth Epic"
+            } else {
+                "Epic sign in"
+            };
+            actions.insert(0, shortcut("l", label, Action::Login));
         }
         if app.tab != Tab::Downloads && area.width >= 58 {
             actions.insert(0, shortcut("F5", "Sync", Action::Sync));
@@ -223,7 +208,7 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
     let games = app.games();
     if app.details {
         if let Some(game) = games.get(app.selected) {
-            details(frame, area, game, true);
+            details(frame, area, game, true, &app.artwork);
         }
         return;
     }
@@ -307,33 +292,73 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut Targets) 
         targets.add(row_area, Action::Game(row));
     }
     if let Some(sidebar) = sidebar {
-        details(frame, sidebar, games[app.selected], false);
+        details(frame, sidebar, games[app.selected], false, &app.artwork);
     }
     app.offset = offset;
 }
 
-fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool) {
+fn details(frame: &mut Frame, area: Rect, game: &Game, focused: bool, artwork: &Artwork) {
     let store = &STORES[game.store];
     let (label, glyph, color) = status(game.status);
+    let border = panel(focused)
+        .title(" ⓘ Details ")
+        .padding(Padding::horizontal(2));
+    let inner = border.inner(area);
+    frame.render_widget(border, area);
+    let mut fields = Vec::new();
+    for (label, value) in [
+        ("Developer", game.developer.as_str()),
+        ("Store date", game.release.as_str()),
+        ("Build", game.version.as_str()),
+    ] {
+        if !value.is_empty() {
+            fields.push(Line::from(vec![
+                Span::raw(format!("{label:<11}")).fg(ACCENT),
+                Span::raw(value),
+            ]));
+        }
+    }
+    if let Some(size) = game.size {
+        fields.push(Line::from(vec![
+            Span::raw("On disk    ").fg(ACCENT),
+            Span::raw(format!("{:.1} GiB", size as f64 / 1024_f64.powi(3))),
+        ]));
+    }
+    let image = game.artwork.as_deref().and_then(|url| artwork.get(url));
+    let cover_height = if image.is_some() && inner.width >= 22 {
+        inner.height.saturating_sub(9 + fields.len() as u16).min(14)
+    } else {
+        0
+    };
+    let [heading, cover, body] = Layout::vertical([
+        Constraint::Length(4),
+        Constraint::Length(cover_height),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(""),
             Line::from(game.title.as_str()).bold(),
-            Line::from(""),
-            Line::from(format!("{} {}", store.glyph, store.name)).fg(ACCENT),
+            Line::from(vec![
+                Span::raw(format!("{} {}", store.glyph, store.name)).fg(ACCENT),
+                Span::raw(format!("   {glyph} {label}")).fg(color),
+            ]),
             Line::from(game.platform).fg(QUIET),
-            Line::from(format!("{glyph} {label}")).fg(color),
             Line::from(""),
-            Line::from(game.description.as_str()),
-        ])
-        .block(
-            panel(focused)
-                .title(" ⓘ Details ")
-                .padding(ratatui::widgets::Padding::horizontal(2)),
-        )
-        .wrap(Wrap { trim: true }),
-        area,
+        ]),
+        heading,
     );
+    if let Some(image) = image.filter(|_| cover_height >= 2) {
+        artwork::draw(frame, cover, image);
+        fields.insert(0, Line::from(""));
+    }
+    if !game.description.is_empty() {
+        if !fields.is_empty() {
+            fields.push(Line::from(""));
+        }
+        fields.push(Line::from(game.description.as_str()));
+    }
+    frame.render_widget(Paragraph::new(fields).wrap(Wrap { trim: true }), body);
 }
 
 fn title_column(title: &str, width: usize) -> String {

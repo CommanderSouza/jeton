@@ -28,7 +28,27 @@ pub struct Game {
     pub platform: &'static str,
     pub status: Status,
     pub description: String,
+    pub developer: String,
+    pub release: String,
+    pub version: String,
+    pub size: Option<u64>,
+    pub artwork: Option<String>,
     pub epic_id: Option<String>,
+}
+
+#[derive(Default)]
+pub enum Account {
+    #[default]
+    Unknown,
+    SignedOut,
+    Saved(Option<String>),
+    Connected(Option<String>),
+}
+
+impl Account {
+    pub fn is_signed_in(&self) -> bool {
+        matches!(self, Self::Saved(_) | Self::Connected(_))
+    }
 }
 
 #[derive(Clone)]
@@ -50,6 +70,32 @@ struct Owned {
     app_title: String,
     #[serde(default)]
     asset_infos: HashMap<String, Asset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata: Option<Catalog>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Catalog {
+    short_description: Option<String>,
+    description: Option<String>,
+    developer: Option<String>,
+    release_info: Option<Vec<Release>>,
+    key_images: Option<Vec<KeyImage>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Release {
+    app_id: Option<String>,
+    date_added: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct KeyImage {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    url: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -62,6 +108,13 @@ struct Installed {
     app_name: String,
     version: String,
     install_path: PathBuf,
+    #[serde(default)]
+    install_size: u64,
+}
+
+#[derive(Deserialize)]
+struct Profile {
+    account: Option<String>,
 }
 
 impl Epic {
@@ -87,14 +140,26 @@ impl Epic {
         Ok((Self { root }, lock))
     }
 
-    pub fn cached(&self) -> io::Result<Vec<Game>> {
+    pub fn account(&self) -> Account {
+        match self.json::<Profile>(&["status", "--offline", "--json"]) {
+            Ok(profile) => match profile.account.as_deref() {
+                None | Some("" | "<not logged in>") => Account::SignedOut,
+                Some(name) => Account::Saved(Some(single_line(name))),
+            },
+            Err(_) => Account::Unknown,
+        }
+    }
+
+    pub fn cached(&self) -> io::Result<(Vec<Game>, bool)> {
         match fs::read(self.root.join("library.json")) {
             Ok(bytes) => {
-                let owned = parse(&bytes, "saved library")?;
+                let owned: Vec<Owned> = parse(&bytes, "saved library")?;
+                let needs_metadata =
+                    !owned.is_empty() && owned.iter().all(|game| game.metadata.is_none());
                 let installed = self.installed()?;
-                Ok(library(owned, installed))
+                Ok((library(owned, installed), needs_metadata))
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), false)),
             Err(error) => Err(error),
         }
     }
@@ -233,39 +298,118 @@ fn library(owned: Vec<Owned>, installed: Vec<Installed>) -> Vec<Game> {
     let installed: HashMap<_, _> = installed
         .into_iter()
         .filter(|game| Path::is_dir(&game.install_path))
-        .map(|game| (game.app_name, game.version))
+        .map(|game| (game.app_name.clone(), game))
         .collect();
     let mut games: Vec<_> = owned
         .into_iter()
         .filter(|game| valid_id(&game.app_name))
         .map(|game| {
-            let status = match installed.get(&game.app_name) {
-                Some(version)
-                    if game.asset_infos.get("Windows").is_some_and(|asset| {
-                        !asset.build_version.is_empty() && asset.build_version != *version
-                    }) =>
-                {
-                    Status::Update
-                }
+            let local = installed.get(&game.app_name);
+            let remote = game
+                .asset_infos
+                .get("Windows")
+                .map_or("", |asset| asset.build_version.as_str());
+            let status = match local {
+                Some(install) if !remote.is_empty() && remote != install.version => Status::Update,
                 Some(_) => Status::Installed,
                 None => Status::Available,
             };
+            let catalog = game.metadata.unwrap_or_default();
+            let releases = catalog.release_info.as_deref().unwrap_or_default();
+            let release = releases
+                .iter()
+                .find(|release| release.app_id.as_deref() == Some(&game.app_name))
+                .or_else(|| releases.first())
+                .and_then(|release| release.date_added.as_deref())
+                .and_then(|date| date.split('T').next())
+                .filter(|date| valid_date(date))
+                .unwrap_or_default()
+                .to_owned();
             Game {
-                title: game
-                    .app_title
-                    .chars()
-                    .filter(|character| !character.is_control())
-                    .collect(),
+                title: single_line(&game.app_title),
                 store: 0,
                 platform: "Windows · GE-Proton",
                 status,
-                description: String::new(),
+                description: [
+                    catalog.short_description.as_deref(),
+                    catalog.description.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .map(plain_description)
+                .find(|text| !text.is_empty())
+                .unwrap_or_default(),
+                developer: single_line(catalog.developer.as_deref().unwrap_or_default()),
+                release,
+                version: single_line(local.map_or(remote, |install| &install.version)),
+                size: local
+                    .map(|install| install.install_size)
+                    .filter(|size| *size != 0),
+                artwork: cover_url(catalog.key_images.as_deref().unwrap_or_default()),
                 epic_id: Some(game.app_name),
             }
         })
         .collect();
     games.sort_by_cached_key(|game| game.title.to_lowercase());
     games
+}
+
+fn single_line(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect()
+}
+
+fn plain_description(text: &str) -> String {
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for character in text.chars() {
+        match character {
+            '<' if !in_tag => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                plain.push(' ');
+            }
+            character if !in_tag => plain.push(character),
+            _ => {}
+        }
+    }
+    single_line(&html_escape::decode_html_entities(&plain))
+}
+
+fn valid_date(date: &str) -> bool {
+    date.len() == 10
+        && date.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+}
+
+fn cover_url(images: &[KeyImage]) -> Option<String> {
+    [
+        "DieselGameBox",
+        "OfferImageWide",
+        "DieselStoreFrontWide",
+        "DieselGameBoxTall",
+        "OfferImageTall",
+        "DieselStoreFrontTall",
+        "Thumbnail",
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        images
+            .iter()
+            .filter(|image| image.kind.as_deref() == Some(kind))
+            .filter_map(|image| image.url.as_ref())
+            .find(|url| crate::artwork::permitted_url(url))
+            .cloned()
+    })
 }
 
 fn valid_id(id: &str) -> bool {

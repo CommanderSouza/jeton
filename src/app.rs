@@ -11,8 +11,9 @@ use ratatui::{
 };
 
 use crate::{
+    artwork::Artwork,
     demo::{self, STORES},
-    epic::{Epic, Game, Operation, Status},
+    epic::{Account, Epic, Game, Operation, Status},
     ui::Targets,
 };
 
@@ -65,8 +66,10 @@ pub struct App {
     pub operation: Option<Operation>,
     pub notice: String,
     pub epic: Option<Epic>,
+    pub account: Account,
+    pub artwork: Artwork,
     games: Vec<Game>,
-    sync: Option<JoinHandle<io::Result<Vec<Game>>>>,
+    sync: Option<JoinHandle<(io::Result<Vec<Game>>, Account)>>,
 }
 
 impl App {
@@ -80,23 +83,35 @@ impl App {
 
     pub fn live(epic: Epic) -> Self {
         let mut app = Self {
+            account: epic.account(),
             epic: Some(epic),
             ..Self::default()
         };
-        app.load_cached();
-        if app.notice.is_empty() {
-            app.notice = "F5 refreshes Epic · open Settings to sign in".into();
+        let needs_metadata = app.load_cached();
+        if needs_metadata && app.account.is_signed_in() {
+            app.refresh();
+        } else if app.notice.is_empty() {
+            app.notice = if app.account.is_signed_in() {
+                "● Epic sign-in saved · F5 to refresh"
+            } else {
+                "Open Settings to sign in to Epic"
+            }
+            .into();
         }
         app
     }
 
-    pub fn load_cached(&mut self) {
+    pub fn load_cached(&mut self) -> bool {
         if let Some(epic) = &self.epic {
             match epic.cached() {
-                Ok(games) => self.replace_library(games),
+                Ok((games, needs_metadata)) => {
+                    self.replace_library(games);
+                    return needs_metadata;
+                }
                 Err(error) => self.notice = error.to_string(),
             }
         }
+        false
     }
 
     fn replace_library(&mut self, games: Vec<Game>) {
@@ -119,7 +134,10 @@ impl App {
     pub fn refresh(&mut self) {
         if let Some(epic) = self.epic.clone().filter(|_| self.sync.is_none()) {
             self.notice = "⇅ Refreshing Epic library…".into();
-            self.sync = Some(thread::spawn(move || epic.sync()));
+            self.sync = Some(thread::spawn(move || {
+                let result = epic.sync();
+                (result, epic.account())
+            }));
         }
     }
 
@@ -133,11 +151,24 @@ impl App {
         }
         if let Some(job) = self.sync.take() {
             match job.join() {
-                Ok(Ok(games)) => {
+                Ok((Ok(games), account)) => {
+                    let name = match account {
+                        Account::Saved(name) => name,
+                        _ => None,
+                    };
+                    self.account = Account::Connected(name);
                     self.notice = format!("● Epic library refreshed · {} games", games.len());
                     self.replace_library(games);
                 }
-                Ok(Err(error)) => self.notice = error.to_string(),
+                Ok((Err(error), account)) => {
+                    self.account = match (account, std::mem::take(&mut self.account)) {
+                        (Account::Unknown, Account::Connected(name) | Account::Saved(name)) => {
+                            Account::Saved(name)
+                        }
+                        (account, _) => account,
+                    };
+                    self.notice = error.to_string();
+                }
                 Err(_) => self.notice = "Epic sync stopped unexpectedly.".into(),
             }
         }
@@ -152,6 +183,28 @@ impl App {
                     || STORES[game.store].name.to_lowercase().contains(&filter)
             })
             .collect()
+    }
+
+    pub fn epic_game_count(&self) -> usize {
+        self.games
+            .iter()
+            .filter(|game| game.epic_id.is_some())
+            .count()
+    }
+
+    pub fn update_artwork(&mut self, width: u16, height: u16) {
+        let url = if self.tab == Tab::Library
+            && !self.help
+            && (self.details || width >= 79)
+            && height >= 21
+        {
+            self.games()
+                .get(self.selected)
+                .and_then(|game| game.artwork.clone())
+        } else {
+            None
+        };
+        self.artwork.update(url.as_deref());
     }
 
     pub fn handle(&mut self, event: Event, targets: &Targets) {
