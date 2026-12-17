@@ -14,6 +14,7 @@ use crate::{
     artwork::Artwork,
     backends::{Backends, Service},
     demo::{self, STORES},
+    downloads::{Downloads, Transfer, TransferState},
     epic::{Account, Game, Operation, Status},
     ui::Targets,
 };
@@ -42,6 +43,7 @@ impl Tab {
 pub enum Action {
     Tab(Tab),
     Filter,
+    Installed,
     Game(usize),
     Details,
     Help,
@@ -62,6 +64,7 @@ pub struct App {
     pub offset: usize,
     pub filter: String,
     pub filtering: bool,
+    pub installed_only: bool,
     pub details: bool,
     pub help: bool,
     pub quit: bool,
@@ -71,6 +74,9 @@ pub struct App {
     pub accounts: [Account; Service::ALL.len()],
     pub focused_store: usize,
     pub artwork: Artwork,
+    downloads: Option<Downloads>,
+    pub transfer: Option<Transfer>,
+    launch: Option<JoinHandle<io::Result<()>>>,
     games: Vec<Game>,
     sync: Option<JoinHandle<Vec<Refresh>>>,
 }
@@ -90,11 +96,13 @@ impl App {
         }
     }
 
-    pub fn live(backends: Backends) -> Self {
+    pub fn live(backends: Backends, downloads: Downloads) -> Self {
         let mut app = Self {
             accounts: Service::ALL.map(|service| backends.account(service)),
             backends: Some(backends),
             artwork: Artwork::live(),
+            transfer: downloads.current(),
+            downloads: Some(downloads),
             ..Self::default()
         };
         let needs_metadata = app.load_cached(Service::Epic);
@@ -183,6 +191,46 @@ impl App {
         self.sync.is_some()
     }
 
+    pub fn download_running(&self) -> bool {
+        self.transfer.as_ref().is_some_and(Transfer::running)
+    }
+
+    pub fn needs_tick(&self) -> bool {
+        self.busy() || self.download_running() || self.launch.is_some()
+    }
+
+    pub fn collect_jobs(&mut self) {
+        self.collect_sync();
+        if self.download_running()
+            && let Some(downloads) = &self.downloads
+        {
+            let next = downloads.current();
+            self.transfer = next;
+            if let Some(transfer) = &self.transfer
+                && !transfer.running()
+            {
+                let service = transfer.service;
+                self.notice = match &transfer.state {
+                    TransferState::Complete => {
+                        format!("● {}: installation complete", transfer.title)
+                    }
+                    TransferState::Failed(message) => format!("{}: {message}", transfer.title),
+                    TransferState::Running => unreachable!(),
+                };
+                self.load_cached(service);
+            }
+        }
+        if self.launch.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(job) = self.launch.take()
+        {
+            self.notice = match job.join() {
+                Ok(Ok(())) => "Game closed.".into(),
+                Ok(Err(error)) => error.to_string(),
+                Err(_) => "The game launch stopped unexpectedly.".into(),
+            };
+        }
+    }
+
     pub fn collect_sync(&mut self) {
         if !self.sync.as_ref().is_some_and(JoinHandle::is_finished) {
             return;
@@ -233,8 +281,9 @@ impl App {
         self.games
             .iter()
             .filter(|game| {
-                game.title.to_lowercase().contains(&filter)
-                    || STORES[game.store].name.to_lowercase().contains(&filter)
+                (!self.installed_only || game.status != Status::Available)
+                    && (game.title.to_lowercase().contains(&filter)
+                        || STORES[game.store].name.to_lowercase().contains(&filter))
             })
             .collect()
     }
@@ -325,6 +374,7 @@ impl App {
                 self.apply(Action::Tab(Tab::ALL[(index + 1) % Tab::ALL.len()]));
             }
             KeyCode::Char('/') => self.apply(Action::Filter),
+            KeyCode::Char('v') => self.apply(Action::Installed),
             KeyCode::Enter => self.apply(Action::Details),
             KeyCode::F(5) => self.apply(Action::Sync),
             KeyCode::Char('l') if let Some(service) = Service::from_index(self.focused_store) => {
@@ -367,6 +417,12 @@ impl App {
                 self.details = false;
                 self.filtering = true;
             }
+            Action::Installed if self.tab == Tab::Library => {
+                self.installed_only = !self.installed_only;
+                self.details = false;
+                self.filtering = false;
+                self.select_first();
+            }
             Action::Game(index) => {
                 self.selected = index;
                 self.filtering = false;
@@ -388,7 +444,10 @@ impl App {
             }
             Action::Quit => self.quit = true,
             Action::Login(service)
-                if self.tab == Tab::Settings && self.backends.is_some() && !self.busy() =>
+                if self.tab == Tab::Settings
+                    && self.backends.is_some()
+                    && !self.busy()
+                    && !self.download_running() =>
             {
                 self.focused_store = service as usize;
                 self.operation = Some((service, Operation::Login));
@@ -396,12 +455,16 @@ impl App {
             Action::FocusStore(service) => self.focused_store = service as usize,
             Action::Sync => {
                 self.artwork.retry_failed();
-                self.refresh(None);
+                if self.download_running() {
+                    self.notice = "Refresh is available after the current download.".into();
+                } else {
+                    self.refresh(None);
+                }
             }
             Action::Play | Action::Install | Action::Uninstall
                 if self.tab == Tab::Library && !self.busy() =>
             {
-                self.operation = self.games().get(self.selected).and_then(|game| {
+                let selected = self.games().get(self.selected).and_then(|game| {
                     let service = Service::from_index(game.store)?;
                     let id = game.id.clone()?;
                     let operation = match action {
@@ -421,10 +484,42 @@ impl App {
                         }
                         _ => None,
                     }?;
-                    Some((service, operation))
+                    Some((service, operation, game.title.clone()))
                 });
+                if let Some((service, operation, title)) = selected {
+                    self.run_game_action(service, operation, title);
+                }
             }
             _ => {}
+        }
+    }
+
+    fn run_game_action(&mut self, service: Service, operation: Operation, title: String) {
+        match operation {
+            Operation::Install(ref id) | Operation::Update(ref id) if self.launch.is_none() => {
+                if let Some(downloads) = &self.downloads {
+                    self.notice = match downloads.start(
+                        service,
+                        id.clone(),
+                        title,
+                        matches!(operation, Operation::Update(_)),
+                    ) {
+                        Ok(()) => "⇅ Download started · see Downloads".into(),
+                        Err(error) => error.to_string(),
+                    };
+                    self.transfer = downloads.current();
+                }
+            }
+            Operation::Play(_) if !self.download_running() && self.launch.is_none() => {
+                if let Some(backends) = self.backends.clone() {
+                    self.notice = format!("▶ Starting {title}…");
+                    self.launch = Some(thread::spawn(move || backends.run(service, &operation)));
+                }
+            }
+            Operation::Uninstall(_) if !self.download_running() && self.launch.is_none() => {
+                self.operation = Some((service, operation));
+            }
+            _ => self.notice = "Wait for the current game operation to finish.".into(),
         }
     }
 

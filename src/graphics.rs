@@ -4,7 +4,7 @@ use std::{
     collections::hash_map::RandomState,
     env,
     hash::BuildHasher,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     process::{Command, Stdio},
 };
 
@@ -56,25 +56,7 @@ pub struct Graphics {
 
 impl Graphics {
     pub fn new() -> Self {
-        let kitty = match env::var_os("TMUX_PANE") {
-            Some(pane) => Command::new("tmux")
-                .args(["display-message", "-p", "-t"])
-                .arg(pane)
-                .arg("#{client_termname}")
-                .stderr(Stdio::null())
-                .output()
-                .is_ok_and(|output| {
-                    output.status.success() && output.stdout.starts_with(b"xterm-kitty")
-                }),
-            None => {
-                env::var_os("KITTY_WINDOW_ID").is_some()
-                    || env::var("TERM").as_deref() == Ok("xterm-kitty")
-            }
-        };
-        let picker = kitty
-            .then(Picker::from_query_stdio)
-            .and_then(Result::ok)
-            .filter(|picker| picker.protocol_type() == ProtocolType::Kitty);
+        let picker = kitty_picker();
         let cell = picker
             .as_ref()
             .map_or(FontSize::new(10, 20), Picker::font_size);
@@ -186,6 +168,36 @@ impl Graphics {
         }
         stdout.flush()
     }
+}
+
+fn kitty_picker() -> Option<Picker> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return None;
+    }
+    if let Some(pane) = env::var_os("TMUX_PANE")
+        && !Command::new("tmux")
+            .args(["display-message", "-p", "-t"])
+            .arg(pane)
+            .arg("#{client_tty}")
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|output| {
+                output.status.success()
+                    && output.stdout.iter().any(|byte| !byte.is_ascii_whitespace())
+            })
+    {
+        return None;
+    }
+    // Kitty can advertise xterm-256color to tmux. Probe the graphics protocol
+    // instead of using the advertised terminal name as a gate.
+    let mut picker = Picker::from_query_stdio().ok()?;
+    if picker.protocol_type() != ProtocolType::Kitty
+        && (env::var_os("KITTY_WINDOW_ID").is_some_and(|value| !value.is_empty())
+            || env::var("TERM").as_deref() == Ok("xterm-kitty"))
+    {
+        picker.set_protocol_type(ProtocolType::Kitty);
+    }
+    (picker.protocol_type() == ProtocolType::Kitty).then_some(picker)
 }
 
 impl Drop for Graphics {

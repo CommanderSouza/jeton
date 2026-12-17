@@ -150,15 +150,8 @@ impl Luna {
             Operation::Login => {
                 command.args(["auth", "--login"]);
             }
-            Operation::Install(id) | Operation::Update(id) => {
-                let folder = game_folder()?.join(id);
-                if !confirm(&format!(
-                    "Download Amazon game files to {}?",
-                    folder.display()
-                ))? {
-                    return Ok(());
-                }
-                command.args(["install", id, "--path"]).arg(folder);
+            Operation::Install(_) | Operation::Update(_) => {
+                return Err(io::Error::other("Use the download worker."));
             }
             Operation::Uninstall(id) => {
                 let installed: Vec<Installed> = self.read("nile/installed.json")?;
@@ -191,12 +184,10 @@ impl Luna {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
-                // Nile waits for the game to finish; leave it running behind Jeton.
-                let mut child = command.spawn().map_err(backend_error)?;
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
+                return match crate::backends::observed(command, |_| {})? {
+                    Some(error) => Err(io::Error::other(error)),
+                    None => Ok(()),
+                };
             }
         }
         if command.status().map_err(backend_error)?.success() {
@@ -206,6 +197,17 @@ impl Luna {
                 "Nile did not complete the Amazon operation.",
             ))
         }
+    }
+
+    pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
+        let folder = absolute_env("HOME")
+            .map(|home| home.join("Games/Jeton/Luna").join(id))
+            .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))?;
+        let mut command = self.command();
+        command
+            .args([if update { "update" } else { "install" }, id, "--path"])
+            .arg(folder);
+        Ok(command)
     }
 
     fn command(&self) -> Command {

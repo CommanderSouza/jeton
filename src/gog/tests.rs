@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn accepts_only_the_gog_login_callback() {
+    assert_eq!(
+        authorization_code("https://embed.gog.com/on_login_success?origin=client&code=a-b_123"),
+        Some("a-b_123")
+    );
+    assert_eq!(
+        authorization_code("https://embed.gog.com/on_login_success?code=a-b_123&origin=client"),
+        Some("a-b_123")
+    );
+    assert_eq!(
+        authorization_code("https://other.test/on_login_success?origin=client&code=a-b_123"),
+        None
+    );
+}
+
+#[test]
 fn catalog_cache_omits_serials_and_install_checks_play_tasks() {
     let owned: Owned = parse(
         br#"{"product_id":"42","title":"Demo","serials":"private",

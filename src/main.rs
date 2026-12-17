@@ -4,6 +4,7 @@ mod app;
 mod artwork;
 mod backends;
 mod demo;
+mod downloads;
 mod epic;
 mod gog;
 mod graphics;
@@ -20,6 +21,10 @@ use ratatui::crossterm::{
 fn main() -> ExitCode {
     match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => run_app(launch()),
+        [flag, generation] if flag == "--transfer-worker" => run_app(
+            downloads::Downloads::new()
+                .and_then(|downloads| downloads.run(&generation.to_string_lossy())),
+        ),
         [arg] if arg == "--demo" => run_app(ratatui::run(|terminal| {
             draw(terminal, &mut app::App::demo())
         })),
@@ -52,7 +57,7 @@ fn run_app(result: io::Result<()>) -> ExitCode {
 
 fn launch() -> io::Result<()> {
     let (backends, _lock) = backends::Backends::new()?;
-    let mut app = app::App::live(backends.clone());
+    let mut app = app::App::live(backends.clone(), downloads::Downloads::new()?);
     loop {
         ratatui::run(|terminal| draw(terminal, &mut app))?;
         let Some((service, operation)) = app.operation.take() else {
@@ -60,12 +65,6 @@ fn launch() -> io::Result<()> {
         };
         let result = backends.run(service, &operation);
         match operation {
-            epic::Operation::Play(_) => {
-                app.notice = match result {
-                    Ok(()) => format!("▶ {} launch requested", service.label()),
-                    Err(error) => error.to_string(),
-                };
-            }
             epic::Operation::Login => {
                 if let Err(error) = result {
                     eprintln!("{error}");
@@ -98,14 +97,15 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> io::Resu
     let _mouse = MouseCapture;
     execute!(io::stdout(), EnableMouseCapture)?;
     while !app.quit && app.operation.is_none() {
-        app.collect_sync();
+        app.collect_jobs();
         let size = terminal.size()?;
         app.update_artwork(graphics.enabled(), size.width, size.height);
         let mut targets = ui::Targets::default();
         graphics.begin_frame();
         terminal.draw(|frame| ui::draw(frame, app, &mut targets, &mut graphics))?;
         graphics.finish_frame()?;
-        if !(app.busy() || app.artwork.pending()) || event::poll(Duration::from_millis(120))? {
+        if !(app.needs_tick() || app.artwork.pending()) || event::poll(Duration::from_millis(120))?
+        {
             app.handle(event::read()?, &targets);
         }
     }

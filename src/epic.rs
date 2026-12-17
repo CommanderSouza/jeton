@@ -117,8 +117,23 @@ struct Profile {
     account: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Launch {
+    game_directory: PathBuf,
+    game_executable: PathBuf,
+    working_directory: PathBuf,
+    #[serde(default)]
+    game_parameters: Vec<String>,
+    #[serde(default)]
+    user_parameters: Vec<String>,
+    #[serde(default)]
+    egl_parameters: Vec<String>,
+    #[serde(default)]
+    environment: HashMap<String, String>,
+}
+
 impl Epic {
-    pub fn new() -> io::Result<(Self, File)> {
+    pub fn new() -> io::Result<Self> {
         let state = absolute_env("XDG_STATE_HOME")
             .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
             .ok_or_else(|| io::Error::other("Set HOME or XDG_STATE_HOME to an absolute path"))?;
@@ -128,16 +143,20 @@ impl Epic {
             .mode(0o700)
             .create(&root)?;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        Ok(Self { root })
+    }
+
+    pub fn lock(&self) -> io::Result<File> {
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .mode(0o600)
-            .open(root.join("jeton.lock"))?;
+            .open(self.root.join("jeton.lock"))?;
         lock.try_lock()
             .map_err(|error| io::Error::other(format!("Could not lock Jeton: {error}")))?;
-        Ok((Self { root }, lock))
+        Ok(lock)
     }
 
     pub fn account(&self) -> Account {
@@ -187,34 +206,50 @@ impl Epic {
             Operation::Login => {
                 command.args(["auth", "--disable-webview"]);
             }
-            Operation::Install(id) => {
-                let base = absolute_env("HOME")
-                    .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))?;
-                command
-                    .args(["install", "--platform", "Windows", "--base-path"])
-                    .arg(base.join("Games/Jeton/Epic"))
-                    .arg("--")
-                    .arg(id);
-            }
-            Operation::Update(id) => {
-                command.args(["update", "--update-only", "--", id]);
+            Operation::Install(_) | Operation::Update(_) => {
+                return Err(io::Error::other("Use the download worker."));
             }
             Operation::Uninstall(id) => {
                 command.args(["uninstall", "--", id]);
             }
             Operation::Play(id) => {
                 check_umu()?;
-                command
-                    .args(["launch", "--no-wine", "--wrapper", "umu-run", id])
+                let request = command
+                    .args(["launch", "--json", "--no-wine", "--skip-version-check", id])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .map_err(backend_error)?;
+                if !request.status.success() {
+                    return Err(io::Error::other(
+                        "Epic could not prepare this launch. Check your sign-in and refresh the library.",
+                    ));
+                }
+                let plan: Launch = parse(&request.stdout, "Legendary launch")?;
+                let executable = plan.game_directory.join(plan.game_executable);
+                if !executable.is_file() || !plan.working_directory.is_dir() {
+                    return Err(io::Error::other(
+                        "The Epic executable or its working directory is missing.",
+                    ));
+                }
+                let mut runner = Command::new("umu-run");
+                runner
+                    .arg(executable)
+                    .args(plan.game_parameters)
+                    .args(plan.user_parameters)
+                    .args(plan.egl_parameters)
+                    .current_dir(plan.working_directory)
+                    .envs(plan.environment)
                     .env("STORE", "egs")
                     .env("WINEPREFIX", self.root.join("prefixes").join(id))
                     .env(
                         "PROTONPATH",
                         env::var_os("JETON_PROTON").unwrap_or_else(|| "GE-Proton".into()),
-                    )
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
+                    );
+                return match crate::backends::observed(runner, |_| {})? {
+                    Some(error) => Err(io::Error::other(error)),
+                    None => Ok(()),
+                };
             }
         }
         if command.status().map_err(backend_error)?.success() {
@@ -224,6 +259,22 @@ impl Epic {
                 "Legendary did not complete the Epic operation.",
             ))
         }
+    }
+
+    pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
+        let mut command = self.command();
+        command.args(["-y", "install", "--skip-dlcs", "--skip-sdl"]);
+        if update {
+            command.arg("--update-only");
+        } else {
+            let base = absolute_env("HOME")
+                .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))?;
+            command
+                .args(["--platform", "Windows", "--base-path"])
+                .arg(base.join("Games/Jeton/Epic"));
+        }
+        command.args(["--", id]);
+        Ok(command)
     }
 
     fn installed(&self) -> io::Result<Vec<Installed>> {

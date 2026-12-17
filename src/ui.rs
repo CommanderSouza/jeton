@@ -15,6 +15,7 @@ use crate::{
     artwork::Artwork,
     backends::Service,
     demo::STORES,
+    downloads::TransferState,
     epic::{Game, Status},
     graphics::{Graphics, Slot},
 };
@@ -84,30 +85,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
 
     match app.tab {
         Tab::Library => library(frame, content, app, targets, graphics),
-        Tab::Downloads => display(
-            frame,
-            content,
-            " ⇅ Downloads ",
-            vec![
-                Line::from(if app.backends.is_some() {
-                    "  Store backends show transfer progress."
-                } else {
-                    "  The queue is empty."
-                })
-                .bold(),
-                Line::from(""),
-                Line::from(if app.backends.is_some() {
-                    "  Return to Jeton when the transfer finishes."
-                } else {
-                    "  Install and update jobs will appear here."
-                })
-                .fg(QUIET),
-            ],
-        ),
+        Tab::Downloads => downloads(frame, content, app),
         Tab::Settings => stores::draw(frame, content, app, targets, graphics),
     }
 
-    let message = if app.filtering || (app.tab == Tab::Library && !app.filter.is_empty()) {
+    let message = if app.filtering {
         format!(
             " / Filter: {}{}",
             app.filter,
@@ -123,6 +105,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
     ];
     if app.tab == Tab::Library {
         actions.insert(0, shortcut("/", "Filter", Action::Filter));
+        if area.width >= 70 {
+            let mode = if app.installed_only {
+                "All games"
+            } else {
+                "Installed"
+            };
+            actions.insert(0, shortcut("v", mode, Action::Installed));
+        }
         if area.width >= 46 {
             actions.insert(1, shortcut("Enter", "Details", Action::Details));
         }
@@ -186,7 +176,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             vec![
                 Line::from("  1–3 / Tab   Switch views"),
                 Line::from("  ↑↓ / PgUp   Browse games"),
-                Line::from("  /           Filter games"),
+                Line::from("  / Filter    v Installed / All"),
                 Line::from("  Enter       Game details"),
                 Line::from("  Esc         Back / clear"),
                 if app.backends.is_some() {
@@ -208,6 +198,37 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             targets,
         );
     }
+}
+
+fn downloads(frame: &mut Frame, area: Rect, app: &App) {
+    let mut lines = vec![Line::from("")];
+    if let Some(transfer) = &app.transfer {
+        lines.push(Line::from(format!("  {}", transfer.title)).bold());
+        let action = if transfer.update { "Update" } else { "Install" };
+        lines.push(Line::from(format!("  {} · {action}", transfer.service.label())).fg(QUIET));
+        lines.push(Line::from(""));
+        match &transfer.state {
+            TransferState::Running => {
+                let status = transfer.percent.map_or_else(
+                    || "⇅ Downloading…".to_owned(),
+                    |percent| format!("⇅ Downloading · {percent}%"),
+                );
+                lines.push(Line::from(format!("  {status}")).fg(ACCENT));
+                lines.push(Line::from("  You can keep browsing or close Jeton.").fg(QUIET));
+            }
+            TransferState::Complete => {
+                lines.push(Line::from("  ● Installation complete").fg(Color::Green))
+            }
+            TransferState::Failed(message) => {
+                lines.push(Line::from("  ○ Download failed").fg(Color::Red));
+                lines.push(Line::from(format!("  {message}")));
+            }
+        }
+    } else {
+        lines.push(Line::from("  No downloads yet.").bold());
+        lines.push(Line::from("  Select a game in Library and press i.").fg(QUIET));
+    }
+    display(frame, area, " ⇅ Downloads ", lines);
 }
 
 fn library(
@@ -233,13 +254,36 @@ fn library(
         (area, None)
     };
 
-    let block = panel(true).title(format!(" ▤ All games · {} ", games.len()));
+    let scope = if app.installed_only {
+        "Installed"
+    } else {
+        "All games"
+    };
+    let title = if app.filter.is_empty() {
+        format!(" ▤ {scope} · {} ", games.len())
+    } else {
+        format!(" ▤ {scope} · {} · /{} ", games.len(), app.filter)
+    };
+    let block = panel(true).title(title.as_str());
     let inner = block.inner(list);
     frame.render_widget(block, list);
+    if list.height > 0 {
+        targets.add(
+            Rect::new(
+                list.x + 1,
+                list.y,
+                (title.chars().count() as u16).min(list.width.saturating_sub(2)),
+                1,
+            ),
+            Action::Installed,
+        );
+    }
     targets.list = inner;
     targets.page_size = usize::from(inner.height).saturating_sub(2).max(1);
     if games.is_empty() {
-        let line = if app.filter.is_empty() {
+        let line = if app.installed_only && app.filter.is_empty() {
+            "  No installed games. Press v to show all games."
+        } else if app.filter.is_empty() {
             "  Sign in from Settings, then refresh with F5."
         } else {
             "  No games match this filter."
