@@ -107,11 +107,15 @@ impl Gog {
     }
 
     pub fn account(&self) -> Account {
-        if self.auth_path().is_file() {
-            Account::Saved(None)
-        } else {
-            Account::SignedOut
+        if !self.auth_path().is_file() {
+            return Account::SignedOut;
         }
+        let name = fs::read(self.root.join("user.json"))
+            .ok()
+            .and_then(|bytes| parse::<Value>(&bytes).ok())
+            .and_then(|user| user["username"].as_str().map(single_line))
+            .filter(|name| !name.is_empty());
+        Account::Saved(name)
     }
 
     pub fn cached(&self) -> io::Result<Vec<Game>> {
@@ -215,6 +219,20 @@ impl Gog {
         let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
         serde_json::to_writer(&mut pending, &owned)?;
         pending.persist(self.root.join("library.json"))?;
+        // Keep only the account name for Settings; GOG's profile also holds the email address.
+        let mut request = curl();
+        request
+            .args(["--header", "@-"])
+            .arg(format!("https://users.gog.com/users/{user}"));
+        if let Some(name) = request_bytes(request, header.as_bytes())
+            .ok()
+            .and_then(|bytes| parse::<Value>(&bytes).ok())
+            .and_then(|profile| profile["username"].as_str().map(single_line))
+        {
+            let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
+            serde_json::to_writer(&mut pending, &json!({ "username": name }))?;
+            pending.persist(self.root.join("user.json"))?;
+        }
         self.cached()
     }
 
