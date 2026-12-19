@@ -51,6 +51,7 @@ pub enum Action {
     Quit,
     Login(Service),
     FocusStore(Service),
+    Heroic,
     Sync,
     Play,
     Install,
@@ -69,6 +70,7 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub operation: Option<(Service, Operation)>,
+    pub adopt_heroic: bool,
     pub notice: String,
     pub backends: Option<Backends>,
     pub accounts: [Account; Service::ALL.len()],
@@ -395,6 +397,7 @@ impl App {
             KeyCode::Char('g') if self.tab == Tab::Settings => {
                 self.apply(Action::Login(Service::Gog))
             }
+            KeyCode::Char('h') if self.tab == Tab::Settings => self.apply(Action::Heroic),
             KeyCode::Char('p') => self.apply(Action::Play),
             KeyCode::Char('i') => self.apply(Action::Install),
             KeyCode::Char('u') => self.apply(Action::Uninstall),
@@ -453,6 +456,18 @@ impl App {
                 self.operation = Some((service, Operation::Login));
             }
             Action::FocusStore(service) => self.focused_store = service as usize,
+            Action::Heroic
+                if self.tab == Tab::Settings
+                    && self.backends.is_some()
+                    && !self.busy()
+                    && !self.download_running()
+                    && self.launch.is_none() =>
+            {
+                self.adopt_heroic = true;
+            }
+            Action::Heroic if self.tab == Tab::Settings && self.backends.is_some() => {
+                self.notice = "Import from Heroic after the current store job finishes.".into();
+            }
             Action::Sync => {
                 self.artwork.retry_failed();
                 if self.download_running() {

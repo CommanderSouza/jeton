@@ -256,6 +256,10 @@ impl Epic {
         self.root.join("prefixes").join(id)
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
         let mut command = self.command();
         command.args(["-y", "install", "--skip-dlcs", "--skip-sdl"]);

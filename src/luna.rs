@@ -138,11 +138,6 @@ impl Luna {
             .mode(0o700)
             .create(&self.root)?;
         let mut command = self.command();
-        let game_folder = || {
-            absolute_env("HOME")
-                .map(|home| home.join("Games/Jeton/Luna"))
-                .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))
-        };
         match operation {
             Operation::Login => {
                 command.args(["auth", "--login"]);
@@ -152,17 +147,14 @@ impl Luna {
             }
             Operation::Uninstall(id) => {
                 let installed: Vec<Installed> = self.read("nile/installed.json")?;
-                let folder = game_folder()?.join(id);
-                let expected = folder.canonicalize()?;
-                let root = game_folder()?.canonicalize()?;
-                let known = installed.iter().any(|game| {
-                    game.id == *id && game.path.canonicalize().is_ok_and(|path| path == expected)
-                });
-                if !known || expected.parent() != Some(root.as_path()) {
-                    return Err(io::Error::other(
-                        "Refusing to uninstall outside this game's Jeton folder.",
-                    ));
-                }
+                let folder = installed
+                    .iter()
+                    .find(|game| game.id == *id)
+                    .map(|game| game.path.clone())
+                    .filter(|path| path.is_absolute() && !path.is_symlink() && path.is_dir())
+                    .ok_or_else(|| {
+                        io::Error::other("No Amazon installation of this game was found.")
+                    })?;
                 if !confirm(&format!("Uninstall the game in {}?", folder.display()))? {
                     return Ok(());
                 }
@@ -198,6 +190,10 @@ impl Luna {
 
     pub(crate) fn prefix(&self, id: &str) -> PathBuf {
         self.root.join("prefixes").join(id)
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn command(&self) -> Command {

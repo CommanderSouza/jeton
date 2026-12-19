@@ -127,6 +127,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Service::Gog => "GOG login",
             };
             actions.insert(0, shortcut("l", label, Action::Login(service)));
+            if area.width >= 72 {
+                actions.insert(1, shortcut("h", "Heroic import", Action::Heroic));
+            }
         }
         if app.tab != Tab::Downloads && area.width >= 58 {
             actions.insert(0, shortcut("F5", "Sync", Action::Sync));
@@ -180,7 +183,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Line::from("  Enter       Game details"),
                 Line::from("  Esc         Back / clear"),
                 if app.backends.is_some() {
-                    Line::from("  F5 sync / l store sign-in")
+                    Line::from("  F5 sync / l sign in / h Heroic")
                 } else {
                     Line::from("  ? / F1      Help")
                 },

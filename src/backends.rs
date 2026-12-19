@@ -63,6 +63,19 @@ impl Backends {
         })
     }
 
+    pub fn adoption_targets(&self) -> crate::heroic::Targets {
+        crate::heroic::Targets {
+            legendary: self.epic.root().join("legendary"),
+            nile: self.luna.root().join("nile"),
+            gog: self.gog.root().to_owned(),
+            prefixes: [
+                self.epic.root().join("prefixes"),
+                self.luna.root().join("prefixes"),
+                self.gog.root().join("prefixes"),
+            ],
+        }
+    }
+
     pub fn account(&self, service: Service) -> Account {
         match service {
             Service::Epic => self.epic.account(),

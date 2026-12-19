@@ -34,12 +34,13 @@ struct Owned {
     icon: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Adopted {
-    path: PathBuf,
-    platform: Platform,
+/// A GOG install outside Jeton's game folder, such as one taken over from Heroic.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Adopted {
+    pub path: PathBuf,
+    pub platform: Platform,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    language: Option<String>,
+    pub language: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -364,23 +365,16 @@ impl Gog {
         self.root.join("prefixes").join(id)
     }
 
-    fn adopted_path(&self) -> PathBuf {
-        self.root.join("adopted.json")
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn adopted(&self) -> HashMap<String, Adopted> {
-        fs::read(self.adopted_path())
-            .ok()
-            .and_then(|bytes| parse(&bytes).ok())
-            .unwrap_or_default()
+        read_adopted(&self.root)
     }
 
     fn save_adopted(&self, adopted: &HashMap<String, Adopted>) -> io::Result<()> {
-        self.prepare()?;
-        let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
-        serde_json::to_writer(&mut pending, adopted)?;
-        pending.persist(self.adopted_path())?;
-        Ok(())
+        save_adopted(&self.root, adopted)
     }
 
     fn manifest_path(&self, id: &str) -> PathBuf {
@@ -398,7 +392,31 @@ impl Gog {
     }
 }
 
-fn valid_product(id: &str) -> bool {
+fn read_adopted(root: &Path) -> HashMap<String, Adopted> {
+    fs::read(root.join("adopted.json"))
+        .ok()
+        .and_then(|bytes| parse(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_adopted(root: &Path, adopted: &HashMap<String, Adopted>) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)?;
+    let mut pending = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(&mut pending, adopted)?;
+    pending.persist(root.join("adopted.json"))?;
+    Ok(())
+}
+
+pub(crate) fn add_adopted(root: &Path, id: &str, install: Adopted) -> io::Result<()> {
+    let mut adopted = read_adopted(root);
+    adopted.entry(id.to_owned()).or_insert(install);
+    save_adopted(root, &adopted)
+}
+
+pub(crate) fn valid_product(id: &str) -> bool {
     !id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
