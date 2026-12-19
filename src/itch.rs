@@ -126,13 +126,17 @@ impl Itch {
         }
         self.write("library.json", &owned)?;
         let caves = caves(&mut butler)?;
-        if !caves.is_empty() {
+        let mut updates: HashSet<i64> = self.read("updates.json")?;
+        if caves.is_empty() {
+            updates.clear();
+        } else {
             let ids: Vec<_> = caves.values().map(|cave| cave.id.clone()).collect();
             if let Ok(result) = butler.call("CheckUpdate", json!({ "caveIds": ids })) {
-                self.write("updates.json", &updated_games(&result))?;
+                updates = updated_games(&result);
             }
         }
-        self.cached()
+        self.write("updates.json", &updates)?;
+        Ok(library(owned, &caves, &updates))
     }
 
     pub fn run(&self, operation: &Operation) -> io::Result<()> {
@@ -194,6 +198,7 @@ impl Itch {
                 .ok_or_else(|| io::Error::other("Install this itch.io game before updating it."))?;
             let result = butler.call("CheckUpdate", json!({ "caveIds": [cave.id] }))?;
             let Some(choice) = best_choice(&result) else {
+                self.clear_update(game)?;
                 println!("This itch.io game is up to date.");
                 return Ok(());
             };
@@ -253,12 +258,14 @@ impl Itch {
                 }
             },
         )?;
-        if update {
-            // The new build is installed, so the saved update mark no longer applies.
-            let mut updates: HashSet<i64> = self.read("updates.json")?;
-            if updates.remove(&game) {
-                self.write("updates.json", &updates)?;
-            }
+        // The installed build is the newest, so an earlier update mark no longer applies.
+        self.clear_update(game)
+    }
+
+    fn clear_update(&self, game: i64) -> io::Result<()> {
+        let mut updates: HashSet<i64> = self.read("updates.json")?;
+        if updates.remove(&game) {
+            self.write("updates.json", &updates)?;
         }
         Ok(())
     }

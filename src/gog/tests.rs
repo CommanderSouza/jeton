@@ -110,6 +110,7 @@ fn adopted_installs_keep_their_folder_platform_and_language() {
     .into();
     let root = temp.path().join("Jeton");
     let install = find_install(&root, &adopted, "42").unwrap();
+    assert!(install.adopted);
     assert_eq!(install.folder, windows);
     assert_eq!(install.language.as_deref(), Some("pt-BR"));
     assert!(find_install(&root, &adopted, "7").is_none());
@@ -125,4 +126,25 @@ fn owned(id: &str) -> Owned {
         title: "Demo".into(),
         icon: None,
     }
+}
+
+#[test]
+fn a_missing_adopted_folder_falls_back_to_jetons_own_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let adopted: HashMap<_, _> = [(
+        "42".to_owned(),
+        Adopted {
+            path: temp.path().join("Heroic/Gone"),
+            platform: Platform::Windows,
+            language: None,
+        },
+    )]
+    .into();
+    let root = temp.path().join("Jeton");
+    assert!(find_install(&root, &adopted, "42").is_none());
+    let game = root.join("42/Demo");
+    write_install(&game, "42", true);
+    let install = find_install(&root, &adopted, "42").unwrap();
+    assert_eq!(install.folder, game);
+    assert!(!install.adopted);
 }

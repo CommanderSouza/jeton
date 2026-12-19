@@ -294,3 +294,30 @@ fn adoption_copies_records_and_links_prefixes_without_touching_heroic() {
         heroic_before
     );
 }
+
+#[test]
+fn a_prefix_used_by_two_games_is_not_linked() {
+    let fixture = fixture();
+    let prefix = fixture.games.join("Prefixes/default/Fortnite");
+    write(
+        &fixture
+            .heroic
+            .join("GamesConfig/0127edd7-4a35-4991-ab79-ff7601a699da.json"),
+        &format!(
+            r#"{{"0127edd7-4a35-4991-ab79-ff7601a699da":{{"winePrefix":"{}"}}}}"#,
+            prefix.display()
+        ),
+    );
+    let library = library(&[
+        (Service::Epic, "Fortnite", "Fortnite", false),
+        (
+            Service::Luna,
+            "0127edd7-4a35-4991-ab79-ff7601a699da",
+            "Jedi Academy",
+            false,
+        ),
+    ]);
+    let plan = plan(std::slice::from_ref(&fixture.heroic), &library);
+    assert_eq!(plan.ready.len(), 2);
+    assert!(plan.ready.iter().all(|game| game.prefix.is_none()));
+}

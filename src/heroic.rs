@@ -92,31 +92,48 @@ pub type Library = HashMap<(usize, String), (String, bool)>;
 
 pub fn plan(configs: &[PathBuf], library: &Library) -> Plan {
     let mut plan = Plan::default();
-    let mut seen = HashSet::new();
+    let mut found = Vec::new();
     for config in configs {
-        let mut found = Vec::new();
         epic(config, &mut found, &mut plan.skipped);
         nile(config, &mut found, &mut plan.skipped);
         gog(config, &mut found, &mut plan.skipped);
-        for mut game in found {
-            if !seen.insert((game.service as usize, game.id.clone())) {
-                continue;
-            }
-            match library.get(&(game.service as usize, game.id.clone())) {
-                None => plan.skipped.push(Skipped {
-                    service: game.service,
-                    title: game.title,
-                    reason: "not in Jeton's library; sign in to the same account and refresh",
-                }),
-                Some((title, true)) => plan.skipped.push(Skipped {
-                    service: game.service,
-                    title: title.clone(),
-                    reason: "already installed in Jeton",
-                }),
-                Some((title, false)) => {
-                    game.title.clone_from(title);
-                    plan.ready.push(game);
-                }
+    }
+    // A prefix that several Heroic games use is shared, so no single Jeton game takes it.
+    let mut users: HashMap<PathBuf, HashSet<(usize, String)>> = HashMap::new();
+    for game in &found {
+        if let Some(prefix) = &game.prefix {
+            users
+                .entry(prefix.path.clone())
+                .or_default()
+                .insert((game.service as usize, game.id.clone()));
+        }
+    }
+    let mut seen = HashSet::new();
+    for mut game in found {
+        if game
+            .prefix
+            .as_ref()
+            .is_some_and(|prefix| users[&prefix.path].len() > 1)
+        {
+            game.prefix = None;
+        }
+        if !seen.insert((game.service as usize, game.id.clone())) {
+            continue;
+        }
+        match library.get(&(game.service as usize, game.id.clone())) {
+            None => plan.skipped.push(Skipped {
+                service: game.service,
+                title: game.title,
+                reason: "not in Jeton's library; sign in to the same account and refresh",
+            }),
+            Some((title, true)) => plan.skipped.push(Skipped {
+                service: game.service,
+                title: title.clone(),
+                reason: "already installed in Jeton",
+            }),
+            Some((title, false)) => {
+                game.title.clone_from(title);
+                plan.ready.push(game);
             }
         }
     }

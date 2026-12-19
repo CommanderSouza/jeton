@@ -64,6 +64,7 @@ struct Install {
     platform: Platform,
     language: Option<String>,
     build: Option<String>,
+    adopted: bool,
 }
 
 #[derive(Deserialize)]
@@ -250,7 +251,7 @@ impl Gog {
                     io::Error::other("No GOG installation of this game was found.")
                 })?;
                 // Jeton's own installs keep gogdl's game folder inside a per-product folder.
-                let folder = if adopted.contains_key(id) {
+                let folder = if install.adopted {
                     install.folder
                 } else {
                     root.join(id)
@@ -302,6 +303,7 @@ impl Gog {
             // `update` writes into the exact game folder, unlike `download`.
             let install = find_install(&root, &self.adopted(), id)
                 .ok_or_else(|| io::Error::other("Install this GOG game before updating it."))?;
+            self.migrate_manifest(id)?;
             command
                 .args(["update", id, "--platform", install.platform.name()])
                 .args(
@@ -345,6 +347,8 @@ impl Gog {
             .stderr(Stdio::null())
             .spawn();
         let redirect = rpassword::prompt_password("Paste the GOG redirect URL (hidden): ")?;
+        // The saved name belonged to the previous sign-in; the next refresh stores the new one.
+        let _ = fs::remove_file(self.root.join("user.json"));
         let code = authorization_code(&redirect)
             .ok_or_else(|| io::Error::other("Expected the GOG login-success redirect URL."))?;
         let mut request = curl();
@@ -397,6 +401,26 @@ impl Gog {
 
     fn manifest_path(&self, id: &str) -> PathBuf {
         self.root.join("heroic_gogdl/manifests").join(id)
+    }
+
+    /// Jeton 0.6 let gogdl keep manifests in its default `~/.config/heroic_gogdl`; copy the
+    /// game's manifest over so `gogdl update` only fetches changed files.
+    fn migrate_manifest(&self, id: &str) -> io::Result<()> {
+        let target = self.manifest_path(id);
+        let Some(legacy) = absolute_env("XDG_CONFIG_HOME")
+            .or_else(|| absolute_env("HOME").map(|home| home.join(".config")))
+            .map(|config| config.join("heroic_gogdl/manifests").join(id))
+            .filter(|legacy| legacy.is_file() && !target.exists())
+        else {
+            return Ok(());
+        };
+        if let Some(parent) = target.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        fs::copy(legacy, target).map(|_| ())
     }
 
     fn command(&self) -> Command {
@@ -478,24 +502,9 @@ fn find_install(root: &Path, adopted: &HashMap<String, Adopted>, id: &str) -> Op
     if !valid_product(id) {
         return None;
     }
-    if let Some(entry) = adopted.get(id) {
-        let folder = &entry.path;
-        if !folder.is_absolute() || folder.is_symlink() {
-            return None;
-        }
-        let build = match entry.platform {
-            Platform::Windows => install_info(folder, id)?.build_id,
-            Platform::Linux => {
-                folder.join("start.sh").is_file().then_some(())?;
-                None
-            }
-        };
-        return Some(Install {
-            folder: folder.clone(),
-            platform: entry.platform,
-            language: entry.language.clone(),
-            build,
-        });
+    // An adopted install whose folder is gone falls back to Jeton's own folder.
+    if let Some(install) = adopted.get(id).and_then(|entry| adopted_install(entry, id)) {
+        return Some(install);
     }
     let base = root.join(id);
     if base.is_symlink() {
@@ -507,6 +516,7 @@ fn find_install(root: &Path, adopted: &HashMap<String, Adopted>, id: &str) -> Op
             platform: Platform::Windows,
             language: None,
             build: info.build_id,
+            adopted: false,
         })
     };
     if let Some(install) = found(base.clone()) {
@@ -520,6 +530,27 @@ fn find_install(root: &Path, adopted: &HashMap<String, Adopted>, id: &str) -> Op
         .filter_map(|entry| found(entry.path()));
     let install = candidates.next()?;
     candidates.next().is_none().then_some(install)
+}
+
+fn adopted_install(entry: &Adopted, id: &str) -> Option<Install> {
+    let folder = &entry.path;
+    if !folder.is_absolute() || folder.is_symlink() {
+        return None;
+    }
+    let build = match entry.platform {
+        Platform::Windows => install_info(folder, id)?.build_id,
+        Platform::Linux => {
+            folder.join("start.sh").is_file().then_some(())?;
+            None
+        }
+    };
+    Some(Install {
+        folder: folder.clone(),
+        platform: entry.platform,
+        language: entry.language.clone(),
+        build,
+        adopted: true,
+    })
 }
 
 fn helper_error(error: io::Error) -> io::Error {

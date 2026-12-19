@@ -53,7 +53,8 @@ for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all con
   `gogdl` manages Windows builds and launch. If you previously signed in through LGOGDownloader,
   sign in once more from Settings to set up the new profile.
   GOG games go to `~/Games/Jeton/GOG/<product id>/<game folder>`, and gogdl keeps its build
-  manifests in Jeton's GOG state folder. Press `i` on an installed GOG game to apply the latest
+  manifests in Jeton's GOG state folder. Jeton 0.6 left them in `~/.config/heroic_gogdl`; the next
+  update copies a game's manifest over. Press `i` on an installed GOG game to apply the latest
   build; Jeton does not query each GOG title for updates during a library refresh.
 
 - **itch.io:** Create an API key on itch.io's API keys page, then paste it at Jeton's hidden
