@@ -134,10 +134,7 @@ struct Launch {
 
 impl Epic {
     pub fn new() -> io::Result<Self> {
-        let state = absolute_env("XDG_STATE_HOME")
-            .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
-            .ok_or_else(|| io::Error::other("Set HOME or XDG_STATE_HOME to an absolute path"))?;
-        let root = state.join("jeton/epic");
+        let root = state_root()?.join("epic");
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -214,16 +211,18 @@ impl Epic {
             }
             Operation::Play(id) => {
                 check_umu()?;
+                let log = crate::backends::GameLog::create("epic", id)?;
                 let request = command
                     .args(["launch", "--json", "--no-wine", "--skip-version-check", id])
                     .stdin(Stdio::null())
-                    .stderr(Stdio::null())
+                    .stderr(log.writer()?)
                     .output()
                     .map_err(backend_error)?;
                 if !request.status.success() {
-                    return Err(io::Error::other(
-                        "Epic could not prepare this launch. Check your sign-in and refresh the library.",
-                    ));
+                    return Err(io::Error::other(format!(
+                        "Epic could not prepare this launch. Check your sign-in and refresh the library. Log: {}",
+                        log.path.display()
+                    )));
                 }
                 let plan: Launch = parse(&request.stdout, "Legendary launch")?;
                 let executable = plan.game_directory.join(plan.game_executable);
@@ -240,16 +239,8 @@ impl Epic {
                     .args(plan.egl_parameters)
                     .current_dir(plan.working_directory)
                     .envs(plan.environment)
-                    .env("STORE", "egs")
-                    .env("WINEPREFIX", self.root.join("prefixes").join(id))
-                    .env(
-                        "PROTONPATH",
-                        env::var_os("JETON_PROTON").unwrap_or_else(|| "GE-Proton".into()),
-                    );
-                return match crate::backends::observed(runner, |_| {})? {
-                    Some(error) => Err(io::Error::other(error)),
-                    None => Ok(()),
-                };
+                    .envs(crate::backends::proton_env("egs", id, &self.prefix(id)));
+                return crate::backends::play_logged(runner, &log);
             }
         }
         if command.status().map_err(backend_error)?.success() {
@@ -259,6 +250,10 @@ impl Epic {
                 "Legendary did not complete the Epic operation.",
             ))
         }
+    }
+
+    pub(crate) fn prefix(&self, id: &str) -> PathBuf {
+        self.root.join("prefixes").join(id)
     }
 
     pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
@@ -303,6 +298,14 @@ impl Epic {
         command.env("LEGENDARY_CONFIG_PATH", self.root.join("legendary"));
         command
     }
+}
+
+/// `${XDG_STATE_HOME:-$HOME/.local/state}/jeton`
+pub(crate) fn state_root() -> io::Result<PathBuf> {
+    absolute_env("XDG_STATE_HOME")
+        .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
+        .map(|state| state.join("jeton"))
+        .ok_or_else(|| io::Error::other("Set HOME or XDG_STATE_HOME to an absolute path"))
 }
 
 pub(crate) fn absolute_env(key: &str) -> Option<PathBuf> {

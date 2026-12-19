@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    env, fs, io,
+    fs, io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -15,7 +15,7 @@ use crate::{
     backends::{confirm, heroic_helper},
     epic::{
         Account, Game, Operation, Status, absolute_env, check_umu, plain_description, single_line,
-        valid_id,
+        state_root, valid_id,
     },
 };
 
@@ -75,11 +75,8 @@ struct Installed {
 
 impl Luna {
     pub fn new() -> io::Result<Self> {
-        let state = absolute_env("XDG_STATE_HOME")
-            .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
-            .ok_or_else(|| io::Error::other("Set HOME or XDG_STATE_HOME to an absolute path"))?;
         Ok(Self {
-            root: state.join("jeton/luna"),
+            root: state_root()?.join("luna"),
         })
     }
 
@@ -175,19 +172,8 @@ impl Luna {
                 check_umu()?;
                 command
                     .args(["launch", id, "--no-wine", "--wrapper", "umu-run"])
-                    .env("STORE", "amazon")
-                    .env("WINEPREFIX", self.root.join("prefixes").join(id))
-                    .env(
-                        "PROTONPATH",
-                        env::var_os("JETON_PROTON").unwrap_or_else(|| "GE-Proton".into()),
-                    )
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                return match crate::backends::observed(command, |_| {})? {
-                    Some(error) => Err(io::Error::other(error)),
-                    None => Ok(()),
-                };
+                    .envs(crate::backends::proton_env("amazon", id, &self.prefix(id)));
+                return crate::backends::play(command, "amazon", id);
             }
         }
         if command.status().map_err(backend_error)?.success() {
@@ -208,6 +194,10 @@ impl Luna {
             .args([if update { "update" } else { "install" }, id, "--path"])
             .arg(folder);
         Ok(command)
+    }
+
+    pub(crate) fn prefix(&self, id: &str) -> PathBuf {
+        self.root.join("prefixes").join(id)
     }
 
     fn command(&self) -> Command {

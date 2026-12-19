@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     backends::{Backends, Service},
-    epic::{absolute_env, valid_id},
+    epic::{state_root, valid_id},
 };
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -52,10 +52,7 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn new() -> io::Result<Self> {
-        let root = absolute_env("XDG_STATE_HOME")
-            .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
-            .ok_or_else(|| io::Error::other("Set HOME or XDG_STATE_HOME to an absolute path"))?
-            .join("jeton/downloads");
+        let root = state_root()?.join("downloads");
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

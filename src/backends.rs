@@ -3,11 +3,11 @@
 use std::{
     env,
     ffi::OsString,
-    fs::File,
+    fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     os::unix::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
 };
@@ -184,31 +184,163 @@ fn observe_output(input: impl io::Read + Send + 'static, send: mpsc::SyncSender<
                 {
                     let _ = send.send(ProcessEvent::Progress(value as u8));
                 }
-                let lower = line.to_ascii_lowercase();
-                let message = if lower.contains("protonpath")
-                    && (lower.contains("not found") || lower.contains("empty"))
-                {
-                    Some("umu could not find or download Proton.")
-                } else if lower.contains("no space left") || lower.contains("not enough free space")
-                {
-                    Some("There is not enough free disk space.")
-                } else if lower.contains("failed to connect")
-                    || lower.contains("network is unreachable")
-                {
-                    Some("The backend could not reach the network.")
-                } else if lower.contains("not logged in") || lower.contains("login failed") {
-                    Some("The store sign-in expired. Sign in again from Settings.")
-                } else if lower.contains("executable not found") || lower.contains("c0000135") {
-                    Some("The game executable or a required Windows library could not be loaded.")
-                } else {
-                    None
-                };
-                if let Some(message) = message {
+                if let Some(message) = diagnose(line) {
                     let _ = send.send(ProcessEvent::Error(message));
                 }
             }
         }
     });
+}
+
+fn diagnose(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("protonpath") && (lower.contains("not found") || lower.contains("empty")) {
+        Some("umu could not find or download Proton.")
+    } else if lower.contains("no space left") || lower.contains("not enough free space") {
+        Some("There is not enough free disk space.")
+    } else if lower.contains("failed to connect") || lower.contains("network is unreachable") {
+        Some("The backend could not reach the network.")
+    } else if lower.contains("not logged in") || lower.contains("login failed") {
+        Some("The store sign-in expired. Sign in again from Settings.")
+    } else if lower.contains("executable not found") || lower.contains("c0000135") {
+        Some("The game executable or a required Windows library could not be loaded.")
+    } else {
+        None
+    }
+}
+
+/// Environment for running a Windows game through umu-launcher.
+pub fn proton_env(store: &str, id: &str, prefix: &Path) -> Vec<(&'static str, OsString)> {
+    let mut variables = vec![
+        ("STORE", store.into()),
+        ("WINEPREFIX", prefix.as_os_str().to_owned()),
+        (
+            "PROTONPATH",
+            env::var_os("JETON_PROTON").unwrap_or_else(|| "GE-Proton".into()),
+        ),
+    ];
+    if let Some(game) = crate::umu::game_id(store, id) {
+        variables.push(("GAMEID", game.into()));
+    }
+    variables
+}
+
+/// Runs a game until it exits, keeping its output in a per-game log.
+pub fn play(command: Command, store: &str, id: &str) -> io::Result<()> {
+    let log = GameLog::create(store, id)?;
+    play_logged(command, &log)
+}
+
+pub fn play_logged(mut command: Command, log: &GameLog) -> io::Result<()> {
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(log.writer()?)
+        .stderr(log.writer()?)
+        .process_group(0)
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    error.kind(),
+                    "A required store or Proton helper was not found.",
+                )
+            } else {
+                error
+            }
+        })?
+        .wait()?;
+    let reason = log.finish();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} Log: {}",
+            reason.unwrap_or("The game or store helper exited with an error."),
+            log.path.display()
+        )))
+    }
+}
+
+/// The output of the latest launch of one game, readable only by the user.
+pub struct GameLog {
+    pub path: PathBuf,
+}
+
+impl GameLog {
+    pub fn create(store: &str, id: &str) -> io::Result<Self> {
+        let directory = crate::epic::state_root()?.join("logs");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)?;
+        let path = directory.join(format!("{store}-{id}.log"));
+        OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        Ok(Self { path })
+    }
+
+    pub fn writer(&self) -> io::Result<File> {
+        OpenOptions::new().append(true).open(&self.path)
+    }
+
+    /// Removes launch credentials from the log and returns the first recognised failure.
+    fn finish(&self) -> Option<&'static str> {
+        let text = String::from_utf8_lossy(&fs::read(&self.path).ok()?).into_owned();
+        let scrubbed = scrub(&text);
+        if scrubbed != text {
+            let _ = fs::write(&self.path, &scrubbed);
+        }
+        scrubbed
+            .lines()
+            .flat_map(|line| line.split('\r'))
+            .find_map(diagnose)
+    }
+}
+
+/// Hides Epic exchange codes and ownership-token paths that launchers may echo.
+pub fn scrub(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = ["-AUTH_PASSWORD=", "-epicovt="]
+        .iter()
+        .filter_map(|key| rest.find(key).map(|index| index + key.len()))
+        .min()
+    {
+        clean.push_str(&rest[..index]);
+        clean.push_str("[hidden]");
+        rest = &rest[index..];
+        let end = rest
+            .find(|character: char| {
+                character.is_whitespace() || matches!(character, '\'' | '"' | ',' | ']')
+            })
+            .unwrap_or(rest.len());
+        rest = &rest[end..];
+    }
+    clean.push_str(rest);
+    clean
+}
+
+pub fn curl() -> Command {
+    let mut command = Command::new("curl");
+    command.args([
+        "-q",
+        "--silent",
+        "--fail",
+        "--globoff",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "12",
+        "--max-filesize",
+        "12582912",
+    ]);
+    command
 }
 
 pub fn confirm(message: &str) -> io::Result<bool> {
@@ -241,5 +373,44 @@ pub fn heroic_helper(name: &str, variable: &str) -> OsString {
         bundled.into_os_string()
     } else {
         name.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_credentials_are_hidden_in_logs() {
+        assert_eq!(
+            scrub("['game.exe', '-AUTH_PASSWORD=abc123', '-epicovt=/tmp/x.ovt', '-epicenv=Prod']"),
+            "['game.exe', '-AUTH_PASSWORD=[hidden]', '-epicovt=[hidden]', '-epicenv=Prod']"
+        );
+        assert_eq!(scrub("-AUTH_PASSWORD=abc"), "-AUTH_PASSWORD=[hidden]");
+        assert_eq!(scrub("no secrets"), "no secrets");
+    }
+
+    #[test]
+    fn failed_launch_keeps_a_scrubbed_log_and_explains_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = GameLog {
+            path: temp.path().join("epic-demo.log"),
+        };
+        fs::write(&log.path, b"").unwrap();
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "echo 'run -AUTH_PASSWORD=secret'; echo 'err:module:import_dll c0000135' >&2; exit 3",
+        ]);
+        let error = play_logged(command, &log).unwrap_err().to_string();
+        assert!(error.starts_with("The game executable or a required Windows library"));
+        assert!(error.ends_with(&log.path.display().to_string()));
+        let text = fs::read_to_string(&log.path).unwrap();
+        assert!(text.contains("-AUTH_PASSWORD=[hidden]") && !text.contains("secret"));
+        assert!(text.contains("c0000135"));
+
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        assert!(play_logged(command, &log).is_ok());
     }
 }

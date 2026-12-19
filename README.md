@@ -52,11 +52,22 @@ for GOG. `F5` refreshes signed-in stores. Games from all connected stores appear
 - **GOG:** Jeton signs in through the browser and reads the Galaxy library directly. The bundled
   `gogdl` manages Windows builds and launch. If you previously signed in through LGOGDownloader,
   sign in once more from Settings to set up the new profile.
-  GOG games go to `~/Games/Jeton/GOG`. Press `i` on an installed GOG game to apply the latest
+  GOG games go to `~/Games/Jeton/GOG/<product id>/<game folder>`, and gogdl keeps its build
+  manifests in Jeton's GOG state folder. Press `i` on an installed GOG game to apply the latest
   build; Jeton does not query each GOG title for updates during a library refresh.
 
 `JETON_LEGENDARY`, `JETON_NILE`, and `JETON_GOGDL` can point to compatible helper executables.
 `JETON_PROTON` can override the default `GE-Proton` with a full Proton directory path.
+
+## Playing
+
+Windows games run through umu-launcher with a separate prefix per game under
+`${XDG_STATE_HOME:-$HOME/.local/state}/jeton/<store>/prefixes/`. Jeton asks the umu database for
+the game's umu ID on its first launch so umu can apply its Proton fixes, and remembers the answer.
+Each launch writes the store helper and game output to
+`${XDG_STATE_HOME:-$HOME/.local/state}/jeton/logs/<store>-<id>.log`, replacing the previous run.
+Epic sign-in codes are removed from the log after the game exits. When a launch fails, the status
+line shows the reason Jeton recognised and the log path.
 
 ## Controls
 

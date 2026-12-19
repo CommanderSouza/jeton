@@ -10,6 +10,7 @@ mod gog;
 mod graphics;
 mod luna;
 mod ui;
+mod umu;
 
 use std::{env, io, process::ExitCode, time::Duration};
 

@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    env, fs,
+    fs,
     io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -18,8 +18,8 @@ mod tests;
 
 use crate::{
     artwork::permitted_url,
-    backends::{confirm, heroic_helper},
-    epic::{Account, Game, Operation, Status, absolute_env, check_umu, single_line},
+    backends::{confirm, curl, heroic_helper},
+    epic::{Account, Game, Operation, Status, absolute_env, check_umu, single_line, state_root},
 };
 
 #[derive(Clone)]
@@ -32,6 +32,37 @@ struct Owned {
     product_id: String,
     title: String,
     icon: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Adopted {
+    path: PathBuf,
+    platform: Platform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+        }
+    }
+}
+
+struct Install {
+    folder: PathBuf,
+    platform: Platform,
+    language: Option<String>,
+    build: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,11 +100,8 @@ struct Release {
 
 impl Gog {
     pub fn new() -> io::Result<Self> {
-        let state = absolute_env("XDG_STATE_HOME")
-            .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))
-            .ok_or_else(|| io::Error::other("Set HOME or XDG_STATE_HOME to an absolute path"))?;
         Ok(Self {
-            root: state.join("jeton/gog"),
+            root: state_root()?.join("gog"),
         })
     }
 
@@ -90,10 +118,14 @@ impl Gog {
             Ok(bytes) => {
                 let owned: Vec<Owned> = parse(&bytes)?;
                 let root = install_root()?;
+                let adopted = self.adopted();
                 Ok(owned
                     .into_iter()
                     .filter(|game| valid_product(&game.product_id))
-                    .map(|game| to_game(game, &root))
+                    .map(|game| {
+                        let install = find_install(&root, &adopted, &game.product_id);
+                        to_game(game, install)
+                    })
                     .collect())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -193,49 +225,50 @@ impl Gog {
                 Err(io::Error::other("Use the download worker."))
             }
             Operation::Uninstall(id) => {
-                let folder = install_root()?.join(id);
+                let root = install_root()?;
+                let mut adopted = self.adopted();
+                let install = find_install(&root, &adopted, id).ok_or_else(|| {
+                    io::Error::other("No GOG installation of this game was found.")
+                })?;
+                // Jeton's own installs keep gogdl's game folder inside a per-product folder.
+                let folder = if adopted.contains_key(id) {
+                    install.folder
+                } else {
+                    root.join(id)
+                };
                 reject_link(&folder)?;
-                if install_info(&folder, id).is_none() {
-                    return Err(io::Error::other(
-                        "No GOG installation found in Jeton's game folder.",
-                    ));
-                }
                 if confirm(&format!("Delete the game files in {}?", folder.display()))? {
                     fs::remove_dir_all(folder)?;
+                    if adopted.remove(id).is_some() {
+                        self.save_adopted(&adopted)?;
+                    }
+                    let manifest = self.manifest_path(id);
+                    if manifest.is_file() {
+                        fs::remove_file(manifest)?;
+                    }
                 }
                 Ok(())
             }
             Operation::Play(id) => {
-                check_umu()?;
-                let folder = install_root()?.join(id);
-                reject_link(&folder)?;
-                if install_info(&folder, id).is_none() {
-                    return Err(io::Error::other(
-                        "GOG launch metadata is missing or its executable is unavailable.",
-                    ));
-                }
+                let install =
+                    find_install(&install_root()?, &self.adopted(), id).ok_or_else(|| {
+                        io::Error::other(
+                            "GOG launch metadata is missing or its executable is unavailable.",
+                        )
+                    })?;
                 let mut command = self.command();
-                command
-                    .arg("launch")
-                    .arg(folder)
-                    .args([
-                        id,
-                        "--platform",
-                        "windows",
-                        "--no-wine",
-                        "--wrapper",
-                        "umu-run",
-                    ])
-                    .env("STORE", "gog")
-                    .env("WINEPREFIX", self.root.join("prefixes").join(id))
-                    .env(
-                        "PROTONPATH",
-                        env::var_os("JETON_PROTON").unwrap_or_else(|| "GE-Proton".into()),
-                    );
-                match crate::backends::observed(command, |_| {})? {
-                    Some(error) => Err(io::Error::other(error)),
-                    None => Ok(()),
+                command.arg("launch").arg(&install.folder).args([
+                    id,
+                    "--platform",
+                    install.platform.name(),
+                ]);
+                if install.platform == Platform::Windows {
+                    check_umu()?;
+                    command
+                        .args(["--no-wine", "--wrapper", "umu-run"])
+                        .envs(crate::backends::proton_env("gog", id, &self.prefix(id)));
                 }
+                crate::backends::play(command, "gog", id)
             }
         }
     }
@@ -244,20 +277,39 @@ impl Gog {
         if !valid_product(id) || !self.auth_path().is_file() {
             return Err(io::Error::other("Sign in to GOG from Settings first."));
         }
-        let folder = install_root()?.join(id);
-        reject_link(&folder)?;
-        fs::create_dir_all(&folder)?;
+        let root = install_root()?;
         let mut command = self.command();
-        command
-            .args([
-                if update { "update" } else { "download" },
-                id,
-                "--platform",
-                "windows",
-                "--skip-dlcs",
-                "--path",
-            ])
-            .arg(folder);
+        if update {
+            // `update` writes into the exact game folder, unlike `download`.
+            let install = find_install(&root, &self.adopted(), id)
+                .ok_or_else(|| io::Error::other("Install this GOG game before updating it."))?;
+            command
+                .args(["update", id, "--platform", install.platform.name()])
+                .args(
+                    install
+                        .language
+                        .iter()
+                        .flat_map(|language| ["--lang", language]),
+                )
+                .arg("--skip-dlcs")
+                .arg("--path")
+                .arg(install.folder);
+        } else {
+            // `download` appends GOG's install directory name to this per-product folder.
+            let folder = root.join(id);
+            reject_link(&folder)?;
+            fs::create_dir_all(&folder)?;
+            command
+                .args([
+                    "download",
+                    id,
+                    "--platform",
+                    "windows",
+                    "--skip-dlcs",
+                    "--path",
+                ])
+                .arg(folder);
+        }
         Ok(command)
     }
 
@@ -308,9 +360,40 @@ impl Gog {
             .create(&self.root)
     }
 
+    pub(crate) fn prefix(&self, id: &str) -> PathBuf {
+        self.root.join("prefixes").join(id)
+    }
+
+    fn adopted_path(&self) -> PathBuf {
+        self.root.join("adopted.json")
+    }
+
+    fn adopted(&self) -> HashMap<String, Adopted> {
+        fs::read(self.adopted_path())
+            .ok()
+            .and_then(|bytes| parse(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_adopted(&self, adopted: &HashMap<String, Adopted>) -> io::Result<()> {
+        self.prepare()?;
+        let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut pending, adopted)?;
+        pending.persist(self.adopted_path())?;
+        Ok(())
+    }
+
+    fn manifest_path(&self, id: &str) -> PathBuf {
+        self.root.join("heroic_gogdl/manifests").join(id)
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(heroic_helper("gogdl", "JETON_GOGDL"));
-        command.arg("--auth-config-path").arg(self.auth_path());
+        command
+            .arg("--auth-config-path")
+            .arg(self.auth_path())
+            // gogdl keeps build manifests under $GOGDL_CONFIG_PATH/heroic_gogdl.
+            .env("GOGDL_CONFIG_PATH", &self.root);
         command
     }
 }
@@ -355,6 +438,54 @@ fn install_info(folder: &Path, id: &str) -> Option<InstallInfo> {
         .then_some(info)
 }
 
+fn find_install(root: &Path, adopted: &HashMap<String, Adopted>, id: &str) -> Option<Install> {
+    if !valid_product(id) {
+        return None;
+    }
+    if let Some(entry) = adopted.get(id) {
+        let folder = &entry.path;
+        if !folder.is_absolute() || folder.is_symlink() {
+            return None;
+        }
+        let build = match entry.platform {
+            Platform::Windows => install_info(folder, id)?.build_id,
+            Platform::Linux => {
+                folder.join("start.sh").is_file().then_some(())?;
+                None
+            }
+        };
+        return Some(Install {
+            folder: folder.clone(),
+            platform: entry.platform,
+            language: entry.language.clone(),
+            build,
+        });
+    }
+    let base = root.join(id);
+    if base.is_symlink() {
+        return None;
+    }
+    let found = |folder: PathBuf| {
+        install_info(&folder, id).map(|info| Install {
+            folder,
+            platform: Platform::Windows,
+            language: None,
+            build: info.build_id,
+        })
+    };
+    if let Some(install) = found(base.clone()) {
+        return Some(install);
+    }
+    // gogdl `download` places the game in a subfolder named after GOG's install directory.
+    let mut candidates = fs::read_dir(&base)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| found(entry.path()));
+    let install = candidates.next()?;
+    candidates.next().is_none().then_some(install)
+}
+
 fn helper_error(error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::NotFound {
         io::Error::new(
@@ -380,25 +511,6 @@ fn authorization_code(redirect: &str) -> Option<&str> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
     .then_some(code)
-}
-
-fn curl() -> Command {
-    let mut command = Command::new("curl");
-    command.args([
-        "-q",
-        "--silent",
-        "--fail",
-        "--globoff",
-        "--proto",
-        "=https",
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        "12",
-        "--max-filesize",
-        "12582912",
-    ]);
-    command
 }
 
 fn request_bytes(mut request: Command, input: &[u8]) -> io::Result<Vec<u8>> {
@@ -435,8 +547,7 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
         .map_err(|_| io::Error::other("Invalid GOG library or install data."))
 }
 
-fn to_game(game: Owned, root: &Path) -> Game {
-    let installed = install_info(&root.join(&game.product_id), &game.product_id);
+fn to_game(game: Owned, installed: Option<Install>) -> Game {
     let mut artwork = vec![format!("gog:{}", game.product_id)];
     if let Some(icon) = game.icon {
         let icon = if icon.starts_with("//") {
@@ -451,7 +562,10 @@ fn to_game(game: Owned, root: &Path) -> Game {
     Game {
         title: single_line(&game.title),
         store: 2,
-        platform: "Windows · GE-Proton",
+        platform: match installed.as_ref().map(|install| install.platform) {
+            Some(Platform::Linux) => "Native Linux",
+            _ => "Windows · GE-Proton",
+        },
         status: if installed.is_some() {
             Status::Installed
         } else {
@@ -460,7 +574,9 @@ fn to_game(game: Owned, root: &Path) -> Game {
         description: String::new(),
         developer: String::new(),
         release: String::new(),
-        version: installed.and_then(|info| info.build_id).unwrap_or_default(),
+        version: installed
+            .and_then(|install| install.build)
+            .unwrap_or_default(),
         size: None,
         artwork,
         id: Some(game.product_id),
