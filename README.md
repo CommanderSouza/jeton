@@ -73,7 +73,7 @@ Windows games run through umu-launcher with a separate prefix per game under
 the game's umu ID on its first launch so umu can apply its Proton fixes, and remembers the answer.
 Each launch writes the store helper and game output to
 `${XDG_STATE_HOME:-$HOME/.local/state}/jeton/logs/<store>-<id>.log`, replacing the previous run.
-Epic sign-in codes are removed from the log after the game exits. When a launch fails, the status
+Epic sign-in codes in the log are masked after the game exits. When a launch fails, the status
 line shows the reason Jeton recognised and the log path.
 
 ## Controls

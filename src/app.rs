@@ -108,8 +108,9 @@ impl App {
             ..Self::default()
         };
         let needs_metadata = app.load_cached(Service::Epic);
-        app.load_cached(Service::Luna);
-        app.load_cached(Service::Gog);
+        for service in &Service::ALL[1..] {
+            app.load_cached(*service);
+        }
         if needs_metadata && app.accounts[0].is_signed_in() {
             app.refresh(Some(Service::Epic));
         } else if app.notice.is_empty() {

@@ -4,8 +4,8 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -310,41 +310,51 @@ impl GameLog {
         OpenOptions::new().append(true).open(&self.path)
     }
 
-    /// Removes launch credentials from the log and returns the first recognised failure.
+    /// Masks launch credentials in the log and returns the first recognised failure.
     fn finish(&self) -> Option<&'static str> {
-        let text = String::from_utf8_lossy(&fs::read(&self.path).ok()?).into_owned();
-        let scrubbed = scrub(&text);
-        if scrubbed != text {
-            let _ = fs::write(&self.path, &scrubbed);
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)
+            .ok()?;
+        let mut bytes = Vec::new();
+        (&mut file).take(LIMIT).read_to_end(&mut bytes).ok()?;
+        // Masking keeps every byte in place, so only the start of a long log is rewritten.
+        if scrub(&mut bytes) {
+            let _ = file.write_all_at(&bytes, 0);
         }
-        scrubbed
+        String::from_utf8_lossy(&bytes)
             .lines()
             .flat_map(|line| line.split('\r'))
             .find_map(diagnose)
     }
 }
 
-/// Hides Epic exchange codes and ownership-token paths that launchers may echo.
-pub fn scrub(text: &str) -> String {
-    let mut clean = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = ["-AUTH_PASSWORD=", "-epicovt="]
-        .iter()
-        .filter_map(|key| rest.find(key).map(|index| index + key.len()))
-        .min()
-    {
-        clean.push_str(&rest[..index]);
-        clean.push_str("[hidden]");
-        rest = &rest[index..];
-        let end = rest
-            .find(|character: char| {
-                character.is_whitespace() || matches!(character, '\'' | '"' | ',' | ']')
-            })
-            .unwrap_or(rest.len());
-        rest = &rest[end..];
+/// Masks Epic exchange codes and ownership-token paths that launchers may echo.
+pub fn scrub(text: &mut [u8]) -> bool {
+    let mut changed = false;
+    for key in [b"-AUTH_PASSWORD=".as_slice(), b"-epicovt="] {
+        let mut start = 0;
+        while let Some(found) = text[start..]
+            .windows(key.len())
+            .position(|window| window == key)
+        {
+            let mut index = start + found + key.len();
+            while index < text.len()
+                && !text[index].is_ascii_whitespace()
+                && !matches!(text[index], b'\'' | b'"' | b',' | b']')
+            {
+                if text[index] != b'*' {
+                    text[index] = b'*';
+                    changed = true;
+                }
+                index += 1;
+            }
+            start = index;
+        }
     }
-    clean.push_str(rest);
-    clean
+    changed
 }
 
 pub fn curl() -> Command {
@@ -405,12 +415,18 @@ mod tests {
 
     #[test]
     fn launch_credentials_are_hidden_in_logs() {
+        let mut text =
+            b"['game.exe', '-AUTH_PASSWORD=abc123', '-epicovt=/tmp/x.ovt', '-epicenv=Prod']"
+                .to_vec();
+        assert!(scrub(&mut text));
         assert_eq!(
-            scrub("['game.exe', '-AUTH_PASSWORD=abc123', '-epicovt=/tmp/x.ovt', '-epicenv=Prod']"),
-            "['game.exe', '-AUTH_PASSWORD=[hidden]', '-epicovt=[hidden]', '-epicenv=Prod']"
+            text,
+            b"['game.exe', '-AUTH_PASSWORD=******', '-epicovt=**********', '-epicenv=Prod']"
         );
-        assert_eq!(scrub("-AUTH_PASSWORD=abc"), "-AUTH_PASSWORD=[hidden]");
-        assert_eq!(scrub("no secrets"), "no secrets");
+        assert!(!scrub(&mut text));
+        let mut end = b"-AUTH_PASSWORD=abc".to_vec();
+        assert!(scrub(&mut end));
+        assert_eq!(end, b"-AUTH_PASSWORD=***");
     }
 
     #[test]
@@ -429,7 +445,7 @@ mod tests {
         assert!(error.starts_with("The game executable or a required Windows library"));
         assert!(error.ends_with(&log.path.display().to_string()));
         let text = fs::read_to_string(&log.path).unwrap();
-        assert!(text.contains("-AUTH_PASSWORD=[hidden]") && !text.contains("secret"));
+        assert!(text.contains("-AUTH_PASSWORD=******") && !text.contains("secret"));
         assert!(text.contains("c0000135"));
 
         let mut command = Command::new("sh");
