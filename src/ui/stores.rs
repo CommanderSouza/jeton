@@ -60,6 +60,7 @@ pub fn draw(
                 let (state, color, name) = match &app.accounts[index] {
                     Account::Unknown => ("○ Status unavailable", Color::Yellow, None),
                     Account::SignedOut => ("○ Not signed in", QUIET, None),
+                    Account::Expired => ("○ Sign in again", Color::Yellow, None),
                     Account::Saved(name) => ("● Signed in", Color::Green, name.as_deref()),
                     Account::Connected(name) => ("● Connected", Color::Green, name.as_deref()),
                 };

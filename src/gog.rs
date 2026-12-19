@@ -111,6 +111,9 @@ impl Gog {
         if !self.auth_path().is_file() {
             return Account::SignedOut;
         }
+        if self.root.join("expired").exists() {
+            return Account::Expired;
+        }
         let name = fs::read(self.root.join("user.json"))
             .ok()
             .and_then(|bytes| parse::<Value>(&bytes).ok())
@@ -139,26 +142,45 @@ impl Gog {
         }
     }
 
-    pub fn sync(&self) -> io::Result<Vec<Game>> {
+    /// A current access token and account ID from gogdl, which refreshes an expired token.
+    fn credentials(&self) -> io::Result<(String, String)> {
         self.prepare()?;
-        let credentials = self
+        let output = self
             .command()
             .arg("auth")
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
             .output()
             .map_err(helper_error)?;
-        let credentials: Value = parse(&credentials.stdout)?;
+        let credentials: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
         let token = credentials["access_token"]
             .as_str()
-            .filter(|token| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()))
-            .ok_or_else(|| io::Error::other("Sign in to GOG from Settings."))?;
+            .filter(|token| !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()));
+        let Some(token) = token else {
+            // gogdl prints null both when GOG is unreachable and when it rejects the
+            // saved sign-in; only the first one logs this line.
+            if String::from_utf8_lossy(&output.stderr).contains("Failed to refresh credentials") {
+                return Err(io::Error::other(
+                    "GOG could not be reached to renew the sign-in.",
+                ));
+            }
+            if self.auth_path().is_file() {
+                fs::write(self.root.join("expired"), b"")?;
+            }
+            return Err(io::Error::other(
+                "GOG no longer accepts the saved sign-in. Sign in again from Settings.",
+            ));
+        };
         let user = credentials["user_id"]
             .as_str()
             .filter(|user| valid_product(user))
             .map(str::to_owned)
             .or_else(|| credentials["user_id"].as_u64().map(|user| user.to_string()))
             .ok_or_else(|| io::Error::other("GOG did not return a valid account ID."))?;
+        Ok((token.to_owned(), user))
+    }
+
+    pub fn sync(&self) -> io::Result<Vec<Game>> {
+        let (token, user) = self.credentials()?;
         let endpoint = format!("https://galaxy-library.gog.com/users/{user}/releases");
         let header = format!("Authorization: Bearer {token}\n");
         let mut entries = HashMap::new();
@@ -369,6 +391,10 @@ impl Gog {
         let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
         serde_json::to_writer(&mut pending, &json!({ (CLIENT_ID): auth }))?;
         pending.persist(self.auth_path())?;
+        let _ = fs::remove_file(self.root.join("expired"));
+        // Read the sign-in back the way every later GOG step will, before calling it done.
+        self.credentials()?;
+        eprintln!("Signed in to GOG. Jeton refreshes the GOG library when you return.");
         Ok(())
     }
 

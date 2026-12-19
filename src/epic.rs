@@ -43,6 +43,8 @@ pub enum Account {
     SignedOut,
     Saved(Option<String>),
     Connected(Option<String>),
+    /// The store rejected the saved sign-in.
+    Expired,
 }
 
 impl Account {

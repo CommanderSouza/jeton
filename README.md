@@ -49,7 +49,9 @@ for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all con
 
 - **Amazon Luna:** Nile handles browser sign-in, owned Amazon PC games, updates and launch
   arguments. This does not include Luna cloud streaming. Downloads go to `~/Games/Jeton/Luna`.
-- **GOG:** Jeton signs in through the browser and reads the Galaxy library directly. The bundled
+- **GOG:** Jeton signs in through the browser, checks that the bundled gogdl can read the new
+  sign-in back, and reads the Galaxy library directly. If GOG later rejects the saved sign-in,
+  the GOG card in **Settings** says **Sign in again**. The bundled
   `gogdl` manages Windows builds and launch. If you previously signed in through LGOGDownloader,
   sign in once more from Settings to set up the new profile.
   GOG games go to `~/Games/Jeton/GOG/<product id>/<game folder>`, and gogdl keeps its build
