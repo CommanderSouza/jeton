@@ -13,8 +13,9 @@ use std::{
 };
 
 use crate::{
-    epic::{Account, Epic, Game, Operation},
+    epic::{Account, Epic, Game, Operation, single_line},
     gog::Gog,
+    itch::Itch,
     luna::Luna,
 };
 
@@ -23,10 +24,11 @@ pub enum Service {
     Epic,
     Luna,
     Gog,
+    Itch,
 }
 
 impl Service {
-    pub const ALL: [Self; 3] = [Self::Epic, Self::Luna, Self::Gog];
+    pub const ALL: [Self; 4] = [Self::Epic, Self::Luna, Self::Gog, Self::Itch];
 
     pub fn from_index(index: usize) -> Option<Self> {
         Self::ALL.get(index).copied()
@@ -37,6 +39,7 @@ impl Service {
             Self::Epic => "Epic",
             Self::Luna => "Amazon Luna",
             Self::Gog => "GOG",
+            Self::Itch => "itch.io",
         }
     }
 }
@@ -46,6 +49,7 @@ pub struct Backends {
     epic: Epic,
     luna: Luna,
     gog: Gog,
+    itch: Itch,
 }
 
 impl Backends {
@@ -60,6 +64,7 @@ impl Backends {
             epic: Epic::new()?,
             luna: Luna::new()?,
             gog: Gog::new()?,
+            itch: Itch::new()?,
         })
     }
 
@@ -72,6 +77,7 @@ impl Backends {
                 self.epic.root().join("prefixes"),
                 self.luna.root().join("prefixes"),
                 self.gog.root().join("prefixes"),
+                self.itch.root().join("prefixes"),
             ],
         }
     }
@@ -81,6 +87,7 @@ impl Backends {
             Service::Epic => self.epic.account(),
             Service::Luna => self.luna.account(),
             Service::Gog => self.gog.account(),
+            Service::Itch => self.itch.account(),
         }
     }
 
@@ -89,6 +96,7 @@ impl Backends {
             Service::Epic => self.epic.cached(),
             Service::Luna => self.luna.cached().map(|games| (games, false)),
             Service::Gog => self.gog.cached().map(|games| (games, false)),
+            Service::Itch => self.itch.cached().map(|games| (games, false)),
         }
     }
 
@@ -97,6 +105,7 @@ impl Backends {
             Service::Epic => self.epic.sync(),
             Service::Luna => self.luna.sync(),
             Service::Gog => self.gog.sync(),
+            Service::Itch => self.itch.sync(),
         }
     }
 
@@ -105,6 +114,7 @@ impl Backends {
             Service::Epic => self.epic.run(operation),
             Service::Luna => self.luna.run(operation),
             Service::Gog => self.gog.run(operation),
+            Service::Itch => self.itch.run(operation),
         }
     }
 
@@ -119,6 +129,7 @@ impl Backends {
             Service::Epic => self.epic.transfer(id, update),
             Service::Luna => self.luna.transfer(id, update),
             Service::Gog => self.gog.transfer(id, update),
+            Service::Itch => self.itch.transfer(id, update),
         }?;
         if let Some(error) = observed(command, progress)? {
             return Err(io::Error::other(error));
@@ -136,10 +147,7 @@ impl Backends {
     }
 }
 
-pub fn observed(
-    mut command: Command,
-    mut progress: impl FnMut(u8),
-) -> io::Result<Option<&'static str>> {
+pub fn observed(mut command: Command, mut progress: impl FnMut(u8)) -> io::Result<Option<String>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -174,15 +182,15 @@ pub fn observed(
     if child.wait()?.success() {
         Ok(None)
     } else {
-        Ok(Some(reason.unwrap_or(
-            "The game or store helper exited with an error.",
-        )))
+        Ok(Some(reason.unwrap_or_else(|| {
+            "The game or store helper exited with an error.".into()
+        })))
     }
 }
 
 enum ProcessEvent {
     Progress(u8),
-    Error(&'static str),
+    Error(String),
 }
 
 fn observe_output(input: impl io::Read + Send + 'static, send: mpsc::SyncSender<ProcessEvent>) {
@@ -197,7 +205,9 @@ fn observe_output(input: impl io::Read + Send + 'static, send: mpsc::SyncSender<
                 {
                     let _ = send.send(ProcessEvent::Progress(value as u8));
                 }
-                if let Some(message) = diagnose(line) {
+                // Jeton's own helper commands report their failure this way.
+                let own = line.strip_prefix("jeton: ").map(single_line);
+                if let Some(message) = own.or_else(|| diagnose(line).map(str::to_owned)) {
                     let _ = send.send(ProcessEvent::Error(message));
                 }
             }

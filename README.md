@@ -14,8 +14,8 @@ On a system with Ricardo's Disroot pacman repository configured:
 sudo pacman -Syu souzaricardo.apps.git.disroot.org/jeton
 ```
 
-The package includes Legendary, Nile, and gogdl; no Heroic or additional store helper install
-is needed. It pulls `umu-launcher` as a normal pacman dependency.
+The package includes Legendary, Nile, gogdl, and butler; no Heroic or additional store helper
+install is needed. It pulls `umu-launcher` as a normal pacman dependency.
 
 ## Epic Games
 
@@ -42,10 +42,10 @@ Cover art and the transparent store logos use Kitty's graphics protocol. In othe
 when no Kitty client is attached, Jeton keeps the text view. Images also work inside tmux when
 its client is Kitty. The Kitty desktop entry opens outside tmux.
 
-## Amazon Luna and GOG
+## Amazon Luna, GOG, and itch.io
 
-Select a store card in **Settings** to sign in, or use `e` for Epic, `a` for Amazon Luna and `g`
-for GOG. `F5` refreshes signed-in stores. Games from all connected stores appear in one library.
+Select a store card in **Settings** to sign in, or use `e` for Epic, `a` for Amazon Luna, `g`
+for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all connected stores appear in one library.
 
 - **Amazon Luna:** Nile handles browser sign-in, owned Amazon PC games, updates and launch
   arguments. This does not include Luna cloud streaming. Downloads go to `~/Games/Jeton/Luna`.
@@ -56,7 +56,14 @@ for GOG. `F5` refreshes signed-in stores. Games from all connected stores appear
   manifests in Jeton's GOG state folder. Press `i` on an installed GOG game to apply the latest
   build; Jeton does not query each GOG title for updates during a library refresh.
 
-`JETON_LEGENDARY`, `JETON_NILE`, and `JETON_GOGDL` can point to compatible helper executables.
+- **itch.io:** Create an API key on itch.io's API keys page, then paste it at Jeton's hidden
+  prompt. The bundled butler keeps the key in its database in Jeton's itch.io state folder and
+  lists the games you own; tools, assets, books, and browser-only games are left out. Downloads
+  go to `~/Games/Jeton/itch`, preferring a Linux build. Native Linux games start directly;
+  Windows builds run with umu-launcher. `F5` also checks installed itch.io games for updates.
+
+`JETON_LEGENDARY`, `JETON_NILE`, `JETON_GOGDL`, and `JETON_BUTLER` can point to compatible helper
+executables.
 `JETON_PROTON` can override the default `GE-Proton` with a full Proton directory path.
 
 ## Playing
@@ -83,7 +90,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.6.0/ -o packaging/arch/jeton-0.6.0.tar.gz HEAD
+git archive --prefix=jeton-0.7.0/ -o packaging/arch/jeton-0.7.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 
@@ -100,18 +107,15 @@ carry over. Game folders and Heroic's own files stay as they are, and Heroic's s
 never linked. GOG's Windows and native Linux installs move over; Epic and GOG macOS builds do not.
 Cloud saves are not synced.
 
-## Store integrations
-
-itch.io through butlerd is planned.
-
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 Corresponding upstream source and build scripts for the bundled helpers: [Legendary
 0.21.1](https://github.com/legendary-gl/legendary/tree/0.21.1), [Nile
-1.2.0](https://github.com/imLinguin/nile/tree/v1.2.0), and [gogdl
-1.3.0](https://github.com/Heroic-Games-Launcher/heroic-gogdl/tree/v1.3.0).
+1.2.0](https://github.com/imLinguin/nile/tree/v1.2.0), [gogdl
+1.3.0](https://github.com/Heroic-Games-Launcher/heroic-gogdl/tree/v1.3.0), and [butler
+15.32.0](https://github.com/itchio/butler/tree/v15.32.0).
 
 ## Credits
 
@@ -130,5 +134,9 @@ Thanks to these open source projects:
   Proton runtime for games outside Steam.
 - [Nile](https://github.com/imLinguin/nile) (GPL-3.0): Amazon Games backend.
 - [Heroic](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher) (GPL-3.0):
-  Galaxy library integration reference.
+  reference for the Galaxy library, its install records and itch.io integration.
 - [gogdl](https://github.com/Heroic-Games-Launcher/heroic-gogdl) (GPL-3.0): GOG downloads and launch.
+- [butler](https://github.com/itchio/butler) (MIT): itch.io account, library, downloads and
+  launch targets.
+- [umu-database](https://github.com/Open-Wine-Components/umu-database) (GPL-3.0): game IDs that
+  select umu's Proton fixes.

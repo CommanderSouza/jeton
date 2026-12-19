@@ -9,6 +9,7 @@ mod epic;
 mod gog;
 mod graphics;
 mod heroic;
+mod itch;
 mod luna;
 mod ui;
 mod umu;
@@ -27,6 +28,15 @@ fn main() -> ExitCode {
             downloads::Downloads::new()
                 .and_then(|downloads| downloads.run(&generation.to_string_lossy())),
         ),
+        [flag, id, rest @ ..]
+            if flag == "--itch-transfer" && rest.iter().all(|arg| arg == "--update") =>
+        {
+            run_app(
+                itch::Itch::new().and_then(|itch| {
+                    itch.perform_transfer(&id.to_string_lossy(), !rest.is_empty())
+                }),
+            )
+        }
         [arg] if arg == "--demo" => run_app(ratatui::run(|terminal| {
             draw(terminal, &mut app::App::demo())
         })),

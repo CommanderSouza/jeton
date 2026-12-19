@@ -105,6 +105,7 @@ fn fixture() -> Fixture {
             jeton.join("epic/prefixes"),
             jeton.join("luna/prefixes"),
             jeton.join("gog/prefixes"),
+            jeton.join("itch/prefixes"),
         ],
     };
     Fixture {

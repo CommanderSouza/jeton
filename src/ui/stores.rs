@@ -52,12 +52,11 @@ pub fn draw(
     frame.render_widget(border, area);
 
     let rows = std::array::from_fn::<_, 4, _>(|index| {
-        let service = Service::from_index(index);
+        let service = Service::ALL[index];
         let count = app.store_game_count(index);
-        let (state, color, name, action) = match (app.backends.as_ref(), service) {
-            (_, None) => ("◇ Planned", QUIET, None, None),
-            (None, _) => ("◇ Demo", QUIET, None, None),
-            (Some(_), Some(service)) => {
+        let (state, color, name, action) = match app.backends.as_ref() {
+            None => ("◇ Demo", QUIET, None, None),
+            Some(_) => {
                 let (state, color, name) = match &app.accounts[index] {
                     Account::Unknown => ("○ Status unavailable", Color::Yellow, None),
                     Account::SignedOut => ("○ Not signed in", QUIET, None),

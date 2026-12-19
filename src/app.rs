@@ -397,6 +397,9 @@ impl App {
             KeyCode::Char('g') if self.tab == Tab::Settings => {
                 self.apply(Action::Login(Service::Gog))
             }
+            KeyCode::Char('i') if self.tab == Tab::Settings => {
+                self.apply(Action::Login(Service::Itch))
+            }
             KeyCode::Char('h') if self.tab == Tab::Settings => self.apply(Action::Heroic),
             KeyCode::Char('p') => self.apply(Action::Play),
             KeyCode::Char('i') => self.apply(Action::Install),

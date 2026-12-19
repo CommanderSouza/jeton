@@ -125,6 +125,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Service::Epic => "Epic login",
                 Service::Luna => "Luna login",
                 Service::Gog => "GOG login",
+                Service::Itch => "itch.io login",
             };
             actions.insert(0, shortcut("l", label, Action::Login(service)));
             if area.width >= 72 {

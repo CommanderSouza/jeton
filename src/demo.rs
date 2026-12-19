@@ -27,7 +27,7 @@ pub const STORES: [Store; 4] = [
     Store {
         name: "itch.io",
         glyph: "✦",
-        backend: "butlerd",
+        backend: "butler",
     },
 ];
 
