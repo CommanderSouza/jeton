@@ -43,7 +43,7 @@ const GAMES: &[DemoGame] = &[
     DemoGame {
         title: "Aster Circuit",
         store: 0,
-        platform: "Windows · GE-Proton",
+        platform: "Windows",
         status: Status::Installed,
         description: "Race through a solar-powered city after dark.",
     },
@@ -57,21 +57,21 @@ const GAMES: &[DemoGame] = &[
     DemoGame {
         title: "Cinder Atlas",
         store: 2,
-        platform: "Windows · GE-Proton",
+        platform: "Windows",
         status: Status::Available,
         description: "Chart old roads through a valley of sleeping volcanoes.",
     },
     DemoGame {
         title: "Drift Signal",
         store: 1,
-        platform: "Windows · GE-Proton",
+        platform: "Windows",
         status: Status::Update,
         description: "Recover lost transmissions from the edge of the asteroid belt.",
     },
     DemoGame {
         title: "Floodlight",
         store: 0,
-        platform: "Windows · GE-Proton",
+        platform: "Windows",
         status: Status::Available,
         description: "Keep the lights on during a night shift at a remote harbor.",
     },
@@ -92,7 +92,7 @@ const GAMES: &[DemoGame] = &[
     DemoGame {
         title: "Juniper Run",
         store: 1,
-        platform: "Windows · GE-Proton",
+        platform: "Windows",
         status: Status::Available,
         description: "Deliver letters on a bicycle before the first winter snow.",
     },

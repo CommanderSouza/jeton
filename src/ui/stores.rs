@@ -17,6 +17,7 @@ use crate::{
     demo::STORES,
     epic::Account,
     graphics::{Graphics, Slot},
+    launch,
 };
 
 use super::{QUIET, Targets, panel};
@@ -161,6 +162,24 @@ pub fn draw(
         if let Some(action) = action {
             targets.add(area, action);
         }
+    }
+    let [compatibility, remaining] =
+        Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(remaining);
+    if compatibility.height == 3 {
+        let block = panel(false)
+            .title(" ⚙ Compatibility ")
+            .padding(Padding::horizontal(1));
+        let inside = block.inner(compatibility);
+        frame.render_widget(block, compatibility);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw("Proton  ").fg(Color::Blue),
+                Span::raw(launch::label(&app.settings.default_proton())),
+                Span::raw("   c to change · games can override it with o").fg(QUIET),
+            ])),
+            inside,
+        );
+        targets.add(compatibility, Action::Proton);
     }
     if !graphics.enabled() {
         frame.render_widget(

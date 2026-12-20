@@ -18,6 +18,7 @@ use crate::{
     demo::{self, STORES},
     downloads::{Downloads, Transfer, TransferState},
     epic::{Account, Game, Operation, Status},
+    launch::{self, Options, Proton, Settings},
     progress,
     ui::Targets,
 };
@@ -59,6 +60,21 @@ pub enum Action {
     Play,
     Install,
     Uninstall,
+    Properties,
+    Proton,
+    Save,
+}
+
+/// The per-game Proton and launch options being edited.
+pub struct Properties {
+    pub title: String,
+    store: &'static str,
+    id: String,
+    pub windows: bool,
+    pub proton: Option<String>,
+    pub options: String,
+    pub on_options: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Default)]
@@ -79,6 +95,8 @@ pub struct App {
     pub accounts: [Account; Service::ALL.len()],
     pub focused_store: usize,
     pub artwork: Artwork,
+    pub settings: Settings,
+    pub properties: Option<Properties>,
     downloads: Option<Downloads>,
     pub transfer: Option<Transfer>,
     launch: Option<JoinHandle<io::Result<()>>>,
@@ -116,6 +134,7 @@ impl App {
             accounts: Service::ALL.map(|service| backends.account(service)),
             backends: Some(backends),
             artwork: Artwork::live(),
+            settings: Settings::load(),
             transfer: downloads.current(),
             downloads: Some(downloads),
             ..Self::default()
@@ -346,6 +365,8 @@ impl App {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                     self.apply(Action::Quit);
+                } else if self.properties.is_some() {
+                    self.properties_key(key.code, key.modifiers);
                 } else if self.filtering {
                     match key.code {
                         KeyCode::Esc | KeyCode::Enter => self.filtering = false,
@@ -428,6 +449,8 @@ impl App {
                 self.apply(Action::Login(Service::Itch))
             }
             KeyCode::Char('h') if self.tab == Tab::Settings => self.apply(Action::Heroic),
+            KeyCode::Char('c') if self.tab == Tab::Settings => self.apply(Action::Proton),
+            KeyCode::Char('o') => self.apply(Action::Properties),
             KeyCode::Char('p') => self.apply(Action::Play),
             KeyCode::Char('i') => self.apply(Action::Install),
             KeyCode::Char('u') => self.apply(Action::Uninstall),
@@ -465,6 +488,7 @@ impl App {
                 self.filtering = false;
             }
             Action::Help => self.help = !self.help,
+            Action::Back if self.properties.is_some() => self.properties = None,
             Action::Back if self.help => self.help = false,
             Action::Back if self.filtering => self.filtering = false,
             Action::Back if self.details => self.details = false,
@@ -498,6 +522,9 @@ impl App {
             Action::Heroic if self.tab == Tab::Settings && self.backends.is_some() => {
                 self.notice = "Import from Heroic after the current store job finishes.".into();
             }
+            Action::Proton if self.tab == Tab::Settings => self.cycle_default_proton(),
+            Action::Properties if self.tab == Tab::Library => self.open_properties(),
+            Action::Save => self.save_properties(),
             Action::Sync => {
                 self.artwork.retry_failed();
                 if self.download_running() {
@@ -574,6 +601,133 @@ impl App {
         }
     }
 
+    /// The store name and id launch settings are saved under.
+    fn game_key(game: &Game) -> Option<(&'static str, String)> {
+        Some((
+            Service::from_index(game.store)?.log_store(),
+            game.id.clone()?,
+        ))
+    }
+
+    /// The Proton and launch options a game would start with, for the details view.
+    pub fn launch_summary(&self, game: &Game) -> (String, String) {
+        let Some((store, id)) = Self::game_key(game) else {
+            let default = launch::label(&self.settings.default_proton());
+            return (format!("{default} (default)"), String::new());
+        };
+        let proton = match self.settings.game_proton(store, &id) {
+            Some(own) => launch::label(own),
+            None => format!(
+                "{} (default)",
+                launch::label(&self.settings.default_proton())
+            ),
+        };
+        (proton, self.settings.options(store, &id).to_owned())
+    }
+
+    fn open_properties(&mut self) {
+        if self.help || self.busy() {
+            return;
+        }
+        let Some(game) = self.games().get(self.selected).copied() else {
+            return;
+        };
+        let Some((store, id)) = Self::game_key(game) else {
+            return;
+        };
+        self.properties = Some(Properties {
+            title: game.title.clone(),
+            store,
+            proton: self.settings.game_proton(store, &id).map(str::to_owned),
+            options: self.settings.options(store, &id).to_owned(),
+            id,
+            windows: game.platform == "Windows",
+            on_options: game.platform != "Windows",
+            error: None,
+        });
+        self.filtering = false;
+    }
+
+    fn properties_key(&mut self, key: KeyCode, modifiers: KeyModifiers) {
+        let Some(properties) = &mut self.properties else {
+            return;
+        };
+        properties.error = None;
+        match key {
+            KeyCode::Esc => self.properties = None,
+            KeyCode::Enter => self.save_properties(),
+            KeyCode::Tab | KeyCode::Up | KeyCode::Down if properties.windows => {
+                properties.on_options = !properties.on_options
+            }
+            KeyCode::Left | KeyCode::Right if !properties.on_options => {
+                let steps = if key == KeyCode::Right { 1 } else { -1 };
+                properties.proton = cycle(
+                    &launch::discover_all(),
+                    properties.proton.as_deref(),
+                    steps,
+                    true,
+                );
+            }
+            KeyCode::Backspace if properties.on_options => {
+                properties.options.pop();
+            }
+            KeyCode::Char('u')
+                if properties.on_options && modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                properties.options.clear()
+            }
+            KeyCode::Char(character)
+                if properties.on_options
+                    && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                properties.options.push(character)
+            }
+            _ => {}
+        }
+    }
+
+    fn save_properties(&mut self) {
+        let Some(properties) = &mut self.properties else {
+            return;
+        };
+        if let Err(reason) = Options::parse(&properties.options) {
+            properties.error = Some(format!("Launch options: {reason}."));
+            return;
+        }
+        self.settings.set_game(
+            properties.store,
+            &properties.id,
+            properties.proton.take(),
+            std::mem::take(&mut properties.options),
+        );
+        let title = self.properties.take().map(|properties| properties.title);
+        self.notice = match self.persist() {
+            Ok(()) => format!("● Saved launch settings for {}", title.unwrap_or_default()),
+            Err(error) => error.to_string(),
+        };
+    }
+
+    fn cycle_default_proton(&mut self) {
+        let current = self.settings.default_proton();
+        let Some(next) = cycle(&launch::discover_all(), Some(&current), 1, false) else {
+            return;
+        };
+        self.settings.set_default_proton(&next);
+        self.notice = match self.persist() {
+            Ok(()) => format!("● Default Proton: {}", launch::label(&next)),
+            Err(error) => error.to_string(),
+        };
+    }
+
+    /// The demo library keeps its settings in memory only.
+    fn persist(&self) -> io::Result<()> {
+        if self.backends.is_some() {
+            self.settings.save()
+        } else {
+            Ok(())
+        }
+    }
+
     fn select_first(&mut self) {
         self.selected = 0;
         self.offset = 0;
@@ -586,5 +740,130 @@ impl App {
                 .saturating_add_signed(delta)
                 .min(self.games().len().saturating_sub(1));
         }
+    }
+}
+
+/// The Proton after `current` in `choices`, moving `steps` places. With `inherit`, "no
+/// choice" (`None`, the default) takes a place before the first build. A value that is no
+/// longer installed counts as that place.
+fn cycle(choices: &[Proton], current: Option<&str>, steps: isize, inherit: bool) -> Option<String> {
+    let offset = usize::from(inherit);
+    let places = choices.len() + offset;
+    let position = current
+        .and_then(|value| choices.iter().position(|proton| proton.value == value))
+        .map_or(0, |index| index + offset);
+    let next = (position as isize + steps).rem_euclid(places as isize) as usize;
+    next.checked_sub(offset)
+        .and_then(|index| choices.get(index))
+        .map(|proton| proton.value.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builds() -> Vec<Proton> {
+        ["GE-Proton", "/a", "/b"]
+            .map(|value| Proton {
+                label: value.into(),
+                value: value.into(),
+            })
+            .into()
+    }
+
+    fn windows_game() -> Game {
+        Game {
+            title: "Demo".into(),
+            store: 2,
+            platform: "Windows",
+            status: Status::Installed,
+            description: String::new(),
+            developer: String::new(),
+            release: String::new(),
+            version: String::new(),
+            size: None,
+            artwork: Vec::new(),
+            id: Some("42".into()),
+        }
+    }
+
+    #[test]
+    fn properties_edit_validate_and_save_per_game() {
+        let mut app = App {
+            games: vec![windows_game()],
+            ..App::default()
+        };
+        app.open_properties();
+        assert!(
+            app.properties
+                .as_ref()
+                .is_some_and(|p| p.windows && !p.on_options)
+        );
+        app.properties_key(KeyCode::Tab, KeyModifiers::NONE);
+        for character in "A=1 'oops".chars() {
+            app.properties_key(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        app.properties_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.properties.as_ref().is_some_and(|p| p.error.is_some()));
+        app.properties_key(KeyCode::Char('\''), KeyModifiers::NONE);
+        app.properties_key(KeyCode::Char(' '), KeyModifiers::NONE);
+        for character in "%command%".chars() {
+            app.properties_key(KeyCode::Char(character), KeyModifiers::NONE);
+        }
+        app.properties_key(KeyCode::Tab, KeyModifiers::NONE);
+        app.properties_key(KeyCode::Left, KeyModifiers::NONE);
+        app.properties_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.properties.is_none());
+        assert_eq!(app.settings.options("gog", "42"), "A=1 'oops' %command%");
+        assert!(
+            app.settings.game_proton("gog", "42").is_some() || launch::discover_all().len() == 1
+        );
+        let (proton, options) = app.launch_summary(&windows_game());
+        assert!(!proton.is_empty());
+        assert_eq!(options, "A=1 'oops' %command%");
+    }
+
+    #[test]
+    fn properties_overlay_renders() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App {
+            games: vec![windows_game()],
+            ..App::default()
+        };
+        app.open_properties();
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut targets = Targets::default();
+        let mut graphics = crate::graphics::Graphics::new();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app, &mut targets, &mut graphics))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("Launch settings") && text.contains("Proton"));
+    }
+
+    #[test]
+    fn choices_wrap_around_with_and_without_a_default_place() {
+        let list = builds();
+        assert_eq!(cycle(&list, None, 1, true).as_deref(), Some("GE-Proton"));
+        assert_eq!(cycle(&list, Some("/b"), 1, true), None);
+        assert_eq!(cycle(&list, None, -1, true).as_deref(), Some("/b"));
+        assert_eq!(
+            cycle(&list, Some("/gone"), 1, true).as_deref(),
+            Some("GE-Proton")
+        );
+        assert_eq!(
+            cycle(&list, Some("/b"), 1, false).as_deref(),
+            Some("GE-Proton")
+        );
+        assert_eq!(
+            cycle(&list, Some("GE-Proton"), -1, false).as_deref(),
+            Some("/b")
+        );
     }
 }

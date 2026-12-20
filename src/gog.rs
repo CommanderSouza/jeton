@@ -304,11 +304,17 @@ impl Gog {
                     "--platform",
                     install.platform.name(),
                 ]);
+                let options = crate::launch::Options::load("gog", id)?;
                 if install.platform == Platform::Windows {
                     check_umu()?;
-                    command
-                        .args(["--no-wine", "--wrapper", "umu-run"])
-                        .envs(crate::backends::proton_env("gog", id, &self.prefix(id)));
+                    command.arg("--no-wine").envs(crate::backends::proton_env(
+                        "gog",
+                        id,
+                        &self.prefix(id),
+                    ));
+                    options.helper(&mut command, Some("umu-run"))?;
+                } else {
+                    options.helper(&mut command, None)?;
                 }
                 crate::backends::play(command, "gog", id)
             }
@@ -657,7 +663,7 @@ fn to_game(game: Owned, installed: Option<Install>) -> Game {
         store: 2,
         platform: match installed.as_ref().map(|install| install.platform) {
             Some(Platform::Linux) => "Native Linux",
-            _ => "Windows · GE-Proton",
+            _ => "Windows",
         },
         status: if installed.is_some() {
             Status::Installed

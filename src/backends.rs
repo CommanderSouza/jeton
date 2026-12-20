@@ -249,7 +249,7 @@ pub fn proton_env(store: &str, id: &str, prefix: &Path) -> Vec<(&'static str, Os
         ("WINEPREFIX", prefix.as_os_str().to_owned()),
         (
             "PROTONPATH",
-            env::var_os("JETON_PROTON").unwrap_or_else(|| "GE-Proton".into()),
+            crate::launch::Settings::load().proton_for(store, id).into(),
         ),
     ];
     if let Some(game) = crate::umu::game_id(store, id) {

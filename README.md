@@ -67,7 +67,7 @@ for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all con
 
 `JETON_LEGENDARY`, `JETON_NILE`, `JETON_GOGDL`, and `JETON_BUTLER` can point to compatible helper
 executables.
-`JETON_PROTON` can override the default `GE-Proton` with a full Proton directory path.
+`JETON_PROTON` can set the fallback Proton (a full Proton directory path) when none is chosen in Jeton.
 
 ## Playing
 
@@ -81,11 +81,32 @@ line shows the reason Jeton recognised and the log path. While a game starts, th
 a spinner, the elapsed time and the current step read from that log (downloading Proton, updating
 and verifying the Steam runtime, logging in), then switches to a running state.
 
+## Proton and launch options
+
+Windows games start with the Proton build chosen in Jeton, as in Steam's Compatibility settings.
+Jeton lists umu's own latest GE-Proton (the default), the builds in
+`~/.local/share/Steam/compatibilitytools.d` (where umu keeps the GE-Proton it downloads) and
+Steam's `Proton*` installs. In **Settings**, `c` cycles the default build. In **Library**, `o` opens
+a game's launch settings: `←` `→` picks its own build (or the default), and the options field takes
+Steam's launch options. Both are saved in `${XDG_STATE_HOME:-$HOME/.local/state}/jeton/settings.json`
+and shown in the game's details.
+
+```
+PROTON_ENABLE_WAYLAND=1 gamemoderun %command% -skipintro
+```
+
+Variables come first, then wrapper programs, then `%command%` where the game goes, then game
+arguments. Without `%command%`, the whole text is added to the game's arguments. The text is split
+like a shell would split words (quotes and backslashes), but nothing is expanded or run through a
+shell, so `$HOME` stays literal. Native Linux games ignore the Proton build and take the options.
+GOG and Amazon games start through their helpers, which accept variables and wrappers but not game
+arguments, and native GOG games accept variables only.
+
 ## Controls
 
 Use `1`–`3` or `Tab` to switch views, arrows or Page Up/Down to browse, `/` to filter by text,
 `v` to toggle **Installed** / **All games**, and
-`Enter` to toggle details. `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
+`Enter` to toggle details, `o` for a game's launch settings. `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
 `q` quits. Click tabs, game rows, and the bottom action bar, or scroll over the library.
 Run `jeton --demo` for the fictional four-store library shown above; demo mode does not access
 the real store profile.
@@ -95,7 +116,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.7.1/ -o packaging/arch/jeton-0.7.1.tar.gz HEAD
+git archive --prefix=jeton-0.8.0/ -o packaging/arch/jeton-0.8.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 

@@ -11,13 +11,13 @@ use ratatui::{
 };
 
 use crate::{
-    app::{Action, App, Tab},
-    artwork::Artwork,
+    app::{Action, App, Properties, Tab},
     backends::Service,
     demo::STORES,
     downloads::TransferState,
     epic::{Game, Status},
     graphics::{Graphics, Slot},
+    launch,
 };
 
 const ACCENT: Color = Color::Blue;
@@ -131,6 +131,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             if area.width >= 72 {
                 actions.insert(1, shortcut("h", "Heroic import", Action::Heroic));
             }
+            if area.width >= 90 {
+                actions.insert(1, shortcut("c", "Proton", Action::Proton));
+            }
         }
         if app.tab != Tab::Downloads && area.width >= 58 {
             actions.insert(0, shortcut("F5", "Sync", Action::Sync));
@@ -147,6 +150,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 _ => shortcut("p", "Play", Action::Play),
             };
             actions.insert(0, primary);
+            if area.width >= 100 {
+                actions.insert(1, shortcut("o", "Options", Action::Properties));
+            }
             if area.width >= 87 {
                 if game.status == Status::Update
                     || (game.store == Service::Gog as usize && game.status == Status::Installed)
@@ -161,11 +167,15 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
     }
     buttons(frame, footer, actions, targets);
 
-    if app.help {
+    if let Some(properties) = &app.properties {
+        targets.areas.clear();
+        targets.list = Rect::default();
+        self::properties(frame, area, app, properties, targets);
+    } else if app.help {
         targets.areas.clear();
         targets.list = Rect::default();
         let width = area.width.saturating_sub(2).min(44);
-        let height = area.height.min(10);
+        let height = area.height.min(12);
         let overlay = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -193,6 +203,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 } else {
                     Line::from("  q           Quit")
                 },
+                Line::from("  o launch options / c Proton"),
             ],
         );
         buttons(
@@ -202,6 +213,86 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             targets,
         );
     }
+}
+
+fn properties(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    properties: &Properties,
+    targets: &mut Targets,
+) {
+    let width = area.width.saturating_sub(2).min(76);
+    let height = area.height.min(if properties.windows { 14 } else { 11 });
+    let overlay = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, overlay);
+    let field = |label: &str, focused: bool, value: String| {
+        let marker = if focused { "▌" } else { " " };
+        let style = if focused {
+            selected_style()
+        } else {
+            Style::new()
+        };
+        Line::from(vec![
+            Span::raw(format!("{marker} {label:<9}")).fg(ACCENT),
+            Span::styled(value, style),
+        ])
+    };
+    let mut lines = vec![
+        Line::from(format!("  {}", properties.title)).bold(),
+        Line::from(""),
+    ];
+    if properties.windows {
+        let shown = properties.proton.as_deref().map_or_else(
+            || {
+                format!(
+                    "{} (default)",
+                    launch::label(&app.settings.default_proton())
+                )
+            },
+            launch::label,
+        );
+        lines.push(field(
+            "Proton",
+            !properties.on_options,
+            format!(" ◂ {shown} ▸ "),
+        ));
+        lines.push(
+            Line::from("             ←→ chooses a build; builds come from Steam's folders")
+                .fg(QUIET),
+        );
+        lines.push(Line::from(""));
+    }
+    let room = usize::from(width).saturating_sub(16);
+    let typed: String = properties.options.chars().rev().take(room).collect();
+    let typed: String = typed.chars().rev().collect();
+    lines.push(field(
+        "Options",
+        properties.on_options,
+        format!(" {typed}{}", if properties.on_options { "▏" } else { "" }),
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from("  Like Steam: VAR=1 gamemoderun %command% -skipintro").fg(QUIET));
+    lines.push(Line::from("  Without %command%, the text is added as game arguments.").fg(QUIET));
+    if let Some(error) = &properties.error {
+        lines.push(Line::from(format!("  {error}")).fg(Color::Red));
+    }
+    display(frame, overlay, " ⚙ Launch settings ", lines);
+    let bar = Rect::new(overlay.x + 2, overlay.bottom() - 2, width - 4, 1);
+    buttons(
+        frame,
+        bar,
+        [
+            shortcut("Enter", "Save", Action::Save),
+            shortcut("Esc", "Cancel", Action::Back),
+        ],
+        targets,
+    );
 }
 
 fn downloads(frame: &mut Frame, area: Rect, app: &App) {
@@ -245,7 +336,7 @@ fn library(
     let games = app.games();
     if app.details {
         if let Some(game) = games.get(app.selected) {
-            details(frame, area, game, true, &app.artwork, graphics);
+            details(frame, area, game, true, app, graphics);
         }
         return;
     }
@@ -352,14 +443,7 @@ fn library(
         targets.add(row_area, Action::Game(row));
     }
     if let Some(sidebar) = sidebar {
-        details(
-            frame,
-            sidebar,
-            games[app.selected],
-            false,
-            &app.artwork,
-            graphics,
-        );
+        details(frame, sidebar, games[app.selected], false, app, graphics);
     }
     app.offset = offset;
 }
@@ -369,9 +453,11 @@ fn details(
     area: Rect,
     game: &Game,
     focused: bool,
-    artwork: &Artwork,
+    app: &App,
     graphics: &mut Graphics,
 ) {
+    let artwork = &app.artwork;
+    let (proton, options) = app.launch_summary(game);
     let store = &STORES[game.store];
     let (label, glyph, color) = status(game.status);
     let border = panel(focused)
@@ -391,6 +477,12 @@ fn details(
                 Span::raw(value),
             ]));
         }
+    }
+    if !options.is_empty() {
+        fields.push(Line::from(vec![
+            Span::raw("Options    ").fg(ACCENT),
+            Span::raw(options),
+        ]));
     }
     if let Some(size) = game.size {
         fields.push(Line::from(vec![
@@ -426,7 +518,12 @@ fn details(
                 Span::raw(format!("{} {}", store.glyph, store.name)).fg(ACCENT),
                 Span::raw(format!("   {glyph} {label}")).fg(color),
             ]),
-            Line::from(game.platform).fg(QUIET),
+            Line::from(if game.platform == "Windows" {
+                format!("Windows · {proton}")
+            } else {
+                game.platform.to_owned()
+            })
+            .fg(QUIET),
             Line::from(""),
         ]),
         heading,

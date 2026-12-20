@@ -163,8 +163,10 @@ impl Luna {
             Operation::Play(id) => {
                 check_umu()?;
                 command
-                    .args(["launch", id, "--no-wine", "--wrapper", "umu-run"])
+                    .args(["launch", id, "--no-wine"])
                     .envs(crate::backends::proton_env("amazon", id, &self.prefix(id)));
+                crate::launch::Options::load("amazon", id)?
+                    .helper(&mut command, Some("umu-run"))?;
                 return crate::backends::play(command, "amazon", id);
             }
         }
@@ -269,7 +271,7 @@ fn library(
             Game {
                 title: single_line(product.title.as_deref().unwrap_or(&product.id)),
                 store: 1,
-                platform: "Windows · GE-Proton",
+                platform: "Windows",
                 status,
                 description: plain_description(
                     details.short_description.as_deref().unwrap_or_default(),

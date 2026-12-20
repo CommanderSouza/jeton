@@ -304,6 +304,7 @@ impl Itch {
 
     fn play(&self, id: &str) -> io::Result<()> {
         let game = game_id(id)?;
+        let options = crate::launch::Options::load("itchio", id)?;
         let mut butler = self.butler()?;
         let cave = caves(&mut butler)?
             .remove(&game)
@@ -318,7 +319,7 @@ impl Itch {
             command
                 .args(args)
                 .current_dir(executable.parent().unwrap_or(&cave.folder));
-            return crate::backends::play(command, "itchio", id);
+            return crate::backends::play(options.wrap(command), "itchio", id);
         }
         let executable = windows_executable(&cave.folder).ok_or_else(|| {
             io::Error::other("No Linux or Windows game executable was found in the itch.io folder.")
@@ -329,7 +330,7 @@ impl Itch {
             .arg(&executable)
             .current_dir(executable.parent().unwrap_or(&cave.folder))
             .envs(crate::backends::proton_env("itchio", id, &self.prefix(id)));
-        crate::backends::play(command, "itchio", id)
+        crate::backends::play(options.wrap(command), "itchio", id)
     }
 
     fn profile(&self) -> Option<Profile> {
@@ -587,11 +588,7 @@ fn library(owned: Vec<Owned>, caves: &HashMap<i64, Cave>, updates: &HashSet<i64>
             Game {
                 title: game.title,
                 store: 3,
-                platform: if linux {
-                    "Native Linux"
-                } else {
-                    "Windows · GE-Proton"
-                },
+                platform: if linux { "Native Linux" } else { "Windows" },
                 status: match cave {
                     Some(_) if updates.contains(&game.game_id) => Status::Update,
                     Some(_) => Status::Installed,

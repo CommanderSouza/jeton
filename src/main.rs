@@ -10,6 +10,7 @@ mod gog;
 mod graphics;
 mod heroic;
 mod itch;
+mod launch;
 mod luna;
 mod progress;
 mod ui;

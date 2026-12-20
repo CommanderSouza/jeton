@@ -233,6 +233,7 @@ impl Epic {
                         "The Epic executable or its working directory is missing.",
                     ));
                 }
+                let options = crate::launch::Options::load("epic", id)?;
                 let mut runner = Command::new("umu-run");
                 runner
                     .arg(executable)
@@ -242,7 +243,7 @@ impl Epic {
                     .current_dir(plan.working_directory)
                     .envs(plan.environment)
                     .envs(crate::backends::proton_env("egs", id, &self.prefix(id)));
-                return crate::backends::play_logged(runner, &log);
+                return crate::backends::play_logged(options.wrap(runner), &log);
             }
         }
         if command.status().map_err(backend_error)?.success() {
@@ -388,7 +389,7 @@ fn library(owned: Vec<Owned>, installed: Vec<Installed>) -> Vec<Game> {
             Game {
                 title: single_line(&game.app_title),
                 store: 0,
-                platform: "Windows · GE-Proton",
+                platform: "Windows",
                 status,
                 description: [
                     catalog.short_description.as_deref(),
