@@ -105,7 +105,7 @@ arguments, and native GOG games accept variables only.
 ## Controls
 
 Use `1`–`3` or `Tab` to switch views, arrows or Page Up/Down to browse, `/` to filter by text,
-`v` to toggle **Installed** / **All games**, and
+`v` to toggle **Installed** / **All games**, `s` (or the store chips above the list) to limit the library to one store (remembered between runs), and
 `Enter` to toggle details, `o` for a game's launch settings. `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
 `q` quits. Click tabs, game rows, and the bottom action bar, or scroll over the library.
 Run `jeton --demo` for the fictional four-store library shown above; demo mode does not access
@@ -116,7 +116,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.8.0/ -o packaging/arch/jeton-0.8.0.tar.gz HEAD
+git archive --prefix=jeton-0.8.1/ -o packaging/arch/jeton-0.8.1.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 

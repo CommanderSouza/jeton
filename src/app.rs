@@ -48,6 +48,8 @@ pub enum Action {
     Tab(Tab),
     Filter,
     Installed,
+    Store(Option<usize>),
+    NextStore,
     Game(usize),
     Details,
     Help,
@@ -85,6 +87,7 @@ pub struct App {
     pub filter: String,
     pub filtering: bool,
     pub installed_only: bool,
+    pub store_filter: Option<usize>,
     pub details: bool,
     pub help: bool,
     pub quit: bool,
@@ -139,6 +142,10 @@ impl App {
             downloads: Some(downloads),
             ..Self::default()
         };
+        app.store_filter = app
+            .settings
+            .store_filter()
+            .and_then(|name| STORES.iter().position(|store| store.name == name));
         let needs_metadata = app.load_cached(Service::Epic);
         for service in &Service::ALL[1..] {
             app.load_cached(*service);
@@ -330,10 +337,33 @@ impl App {
             .iter()
             .filter(|game| {
                 (!self.installed_only || game.status != Status::Available)
+                    && self.store_filter.is_none_or(|store| game.store == store)
                     && (game.title.to_lowercase().contains(&filter)
                         || STORES[game.store].name.to_lowercase().contains(&filter))
             })
             .collect()
+    }
+
+    /// The stores the library can be limited to: those with games or a connected account.
+    pub fn filter_stores(&self) -> Vec<usize> {
+        (0..STORES.len())
+            .filter(|store| {
+                self.accounts[*store].is_signed_in()
+                    || self.games.iter().any(|game| game.store == *store)
+            })
+            .collect()
+    }
+
+    fn set_store_filter(&mut self, store: Option<usize>) {
+        self.store_filter = store;
+        self.settings
+            .set_store_filter(store.map(|store| STORES[store].name));
+        self.details = false;
+        self.filtering = false;
+        self.select_first();
+        if let Err(error) = self.persist() {
+            self.notice = error.to_string();
+        }
     }
 
     pub fn store_game_count(&self, store: usize) -> usize {
@@ -425,6 +455,7 @@ impl App {
             }
             KeyCode::Char('/') => self.apply(Action::Filter),
             KeyCode::Char('v') => self.apply(Action::Installed),
+            KeyCode::Char('s') => self.apply(Action::NextStore),
             KeyCode::Enter => self.apply(Action::Details),
             KeyCode::F(5) => self.apply(Action::Sync),
             KeyCode::Char('l') if let Some(service) = Service::from_index(self.focused_store) => {
@@ -478,6 +509,17 @@ impl App {
                 self.details = false;
                 self.filtering = false;
                 self.select_first();
+            }
+            Action::Store(store) if self.tab == Tab::Library => self.set_store_filter(store),
+            Action::NextStore if self.tab == Tab::Library => {
+                let choices: Vec<Option<usize>> = std::iter::once(None)
+                    .chain(self.filter_stores().into_iter().map(Some))
+                    .collect();
+                let current = choices
+                    .iter()
+                    .position(|choice| *choice == self.store_filter)
+                    .unwrap_or(0);
+                self.set_store_filter(choices[(current + 1) % choices.len()]);
             }
             Action::Game(index) => {
                 self.selected = index;
@@ -785,6 +827,40 @@ mod tests {
             artwork: Vec::new(),
             id: Some("42".into()),
         }
+    }
+
+    #[test]
+    fn store_filter_cycles_and_combines_with_other_filters() {
+        let mut epic = windows_game();
+        epic.store = 0;
+        epic.status = Status::Available;
+        epic.title = "Alpha".into();
+        let mut itch = windows_game();
+        itch.store = 3;
+        itch.title = "Beta".into();
+        let mut app = App {
+            games: vec![epic, itch, windows_game()],
+            ..App::default()
+        };
+        assert_eq!(app.filter_stores(), vec![0, 2, 3]);
+        app.apply(Action::NextStore);
+        assert_eq!(app.store_filter, Some(0));
+        assert_eq!(app.games().len(), 1);
+        app.installed_only = true;
+        assert!(app.games().is_empty());
+        app.installed_only = false;
+        app.filter = "beta".into();
+        assert!(app.games().is_empty());
+        app.filter.clear();
+        app.apply(Action::NextStore);
+        app.apply(Action::NextStore);
+        assert_eq!(app.store_filter, Some(3));
+        assert_eq!(app.games().len(), 1);
+        app.apply(Action::NextStore);
+        assert_eq!(app.store_filter, None);
+        app.apply(Action::Store(Some(2)));
+        assert_eq!(app.settings.store_filter(), Some("GOG"));
+        assert_eq!(app.games().len(), 1);
     }
 
     #[test]

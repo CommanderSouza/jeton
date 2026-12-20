@@ -163,6 +163,7 @@ fn settings_round_trip_and_inherit() {
     );
     settings.set_game("epic", "2", None, "-x".into());
     settings.set_game("epic", "3", None, "  ".into());
+    settings.set_store_filter(Some("GOG"));
     settings.save_to(&path).unwrap();
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -174,6 +175,7 @@ fn settings_round_trip_and_inherit() {
     assert_eq!(loaded.proton_for("epic", "2"), "/p/GE-Proton9");
     assert_eq!(loaded.options("gog", "1"), "FOO=1 %command%");
     assert_eq!(loaded.options("epic", "3"), "");
+    assert_eq!(loaded.store_filter(), Some("GOG"));
     assert!(loaded.game_proton("epic", "3").is_none());
     assert!(
         Settings::load_from(&folder.join("none.json"))

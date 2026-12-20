@@ -92,6 +92,8 @@ pub fn label(value: &str) -> String {
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proton: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     games: BTreeMap<String, GameSettings>,
 }
@@ -149,6 +151,15 @@ impl Settings {
 
     pub fn set_default_proton(&mut self, value: &str) {
         self.proton = (value != DEFAULT_PROTON).then(|| value.to_owned());
+    }
+
+    /// The store the library is limited to, by name.
+    pub fn store_filter(&self) -> Option<&str> {
+        self.store.as_deref()
+    }
+
+    pub fn set_store_filter(&mut self, store: Option<&str>) {
+        self.store = store.map(str::to_owned);
     }
 
     /// The game's own Proton choice, if it overrides the default.

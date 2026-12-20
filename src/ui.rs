@@ -113,6 +113,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             };
             actions.insert(0, shortcut("v", mode, Action::Installed));
         }
+        if area.width >= 84 {
+            actions.insert(1, shortcut("s", "Store", Action::NextStore));
+        }
         if area.width >= 46 {
             actions.insert(1, shortcut("Enter", "Details", Action::Details));
         }
@@ -190,7 +193,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             vec![
                 Line::from("  1–3 / Tab   Switch views"),
                 Line::from("  ↑↓ / PgUp   Browse games"),
-                Line::from("  / Filter    v Installed / All"),
+                Line::from("  / Filter  v Installed  s Store"),
                 Line::from("  Enter       Game details"),
                 Line::from("  Esc         Back / clear"),
                 if app.backends.is_some() {
@@ -354,10 +357,13 @@ fn library(
     } else {
         "All games"
     };
+    let store = app
+        .store_filter
+        .map_or(String::new(), |store| format!(" · {}", STORES[store].name));
     let title = if app.filter.is_empty() {
-        format!(" ▤ {scope} · {} ", games.len())
+        format!(" ▤ {scope}{store} · {} ", games.len())
     } else {
-        format!(" ▤ {scope} · {} · /{} ", games.len(), app.filter)
+        format!(" ▤ {scope}{store} · {} · /{} ", games.len(), app.filter)
     };
     let block = panel(true).title(title.as_str());
     let inner = block.inner(list);
@@ -373,10 +379,37 @@ fn library(
             Action::Installed,
         );
     }
+    let inner = if inner.height >= 6 {
+        let [chips, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        let choices = std::iter::once(None).chain(app.filter_stores().into_iter().map(Some));
+        buttons(
+            frame,
+            chips,
+            choices.map(|choice| {
+                let name = choice.map_or("All", |store| STORES[store].name);
+                let style = if choice == app.store_filter {
+                    selected_style()
+                } else {
+                    Style::new().fg(QUIET)
+                };
+                (
+                    Line::from(format!(" {name} ")).style(style),
+                    Action::Store(choice),
+                )
+            }),
+            targets,
+        );
+        rest
+    } else {
+        inner
+    };
     targets.list = inner;
     targets.page_size = usize::from(inner.height).saturating_sub(2).max(1);
     if games.is_empty() {
-        let line = if app.installed_only && app.filter.is_empty() {
+        let line = if app.store_filter.is_some() && app.filter.is_empty() {
+            "  No games in this store. Press s to change the store."
+        } else if app.installed_only && app.filter.is_empty() {
             "  No installed games. Press v to show all games."
         } else if app.filter.is_empty() {
             "  Sign in from Settings, then refresh with F5."
