@@ -163,8 +163,34 @@ pub fn draw(
             targets.add(area, action);
         }
     }
-    let [compatibility, remaining] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(remaining);
+    let [compatibility, transfers, remaining] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(3),
+        Constraint::Min(0),
+    ])
+    .areas(remaining);
+    if transfers.height == 3 {
+        let block = panel(false)
+            .title(" ⇅ Downloads ")
+            .padding(Padding::horizontal(1));
+        let inside = block.inner(transfers);
+        frame.render_widget(block, transfers);
+        let limit = app
+            .settings
+            .download_limit()
+            .map_or("No limit".to_owned(), |limit| {
+                format!("{}/s", crate::downloads::size_text(limit))
+            });
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw("Speed limit  ").fg(Color::Blue),
+                Span::raw(limit),
+                Span::raw("   d to change · applies to the running download").fg(QUIET),
+            ])),
+            inside,
+        );
+        targets.add(transfers, Action::Limit);
+    }
     if compatibility.height == 3 {
         let block = panel(false)
             .title(" ⚙ Compatibility ")

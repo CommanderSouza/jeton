@@ -160,6 +160,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             if area.width >= 90 {
                 actions.insert(1, shortcut("c", "Proton", Action::Proton));
             }
+            if area.width >= 104 {
+                actions.insert(1, shortcut("d", "Speed limit", Action::Limit));
+            }
         }
         if app.tab != Tab::Downloads && area.width >= 58 {
             actions.insert(0, shortcut("F5", "Sync", Action::Sync));
@@ -236,7 +239,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 } else {
                     Line::from("  q           Quit")
                 },
-                Line::from("  o launch options / c Proton"),
+                Line::from("  o options / c Proton / d speed"),
                 Line::from("  Downloads: p pause  c cancel"),
             ],
         );
@@ -331,7 +334,13 @@ fn properties(
 
 fn downloads(frame: &mut Frame, area: Rect, app: &App, targets: &mut Targets) {
     let waiting = app.queue.iter().filter(|item| item.pending()).count();
-    let title = format!(" ⇅ Downloads · {waiting} ");
+    let title = match app.settings.download_limit() {
+        Some(limit) => format!(
+            " ⇅ Downloads · {waiting} · limited to {}/s ",
+            downloads::size_text(limit)
+        ),
+        None => format!(" ⇅ Downloads · {waiting} "),
+    };
     let block = panel(true).title(title.as_str());
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -153,29 +153,38 @@ fn library_marks_installs_and_updates() {
 fn rpc_answers_server_requests_and_reports_errors_without_stacks() {
     let temp = tempfile::tempdir().unwrap();
     let replies = temp.path().join("replies");
+    let extra = temp.path().join("extra");
     let script = format!(
         r#"read request
 echo '{{"jsonrpc":"2.0","method":"Progress","params":{{"progress":0.5}}}}'
+read extra
+echo "$extra" > '{extra}'
+echo '{{"jsonrpc":"2.0","id":2,"result":{{}}}}'
 echo '{{"jsonrpc":"2.0","id":99,"method":"PickUpload","params":{{}}}}'
 read reply
-echo "$reply" > '{}'
+echo "$reply" > '{replies}'
 echo '{{"jsonrpc":"2.0","id":1,"result":{{"ok":true}}}}'
 read request
-printf '%s\n' '{{"jsonrpc":"2.0","id":2,"error":{{"code":-32603,"message":"Could not find profile 12\ngoroutine stack"}}}}'
+printf '%s\n' '{{"jsonrpc":"2.0","id":3,"error":{{"code":-32603,"message":"Could not find profile 12\ngoroutine stack"}}}}'
 read request"#,
-        replies.display()
+        extra = extra.display(),
+        replies = replies.display()
     );
     let mut butler = Butler::spawn(Command::new("sh").args(["-c", &script])).unwrap();
     let mut progress = Vec::new();
     let result = butler
         .call_with("Install.Perform", json!({}), |method, params| {
             progress.push((method.to_owned(), params["progress"].as_f64()));
+            Some(("Network.SetBandwidthThrottle", throttle(Some(1024 * 1024))))
         })
         .unwrap();
     assert_eq!(result, json!({"ok": true}));
     assert_eq!(progress, [("Progress".to_owned(), Some(0.5))]);
     let reply: Value = serde_json::from_str(&fs::read_to_string(&replies).unwrap()).unwrap();
     assert_eq!(reply["id"], 99);
+    let extra: Value = serde_json::from_str(&fs::read_to_string(&extra).unwrap()).unwrap();
+    assert_eq!(extra["method"], "Network.SetBandwidthThrottle");
+    assert_eq!(extra["params"], json!({ "enabled": true, "rate": 8192 }));
     assert_eq!(reply["error"]["code"], -32601);
     let error = butler
         .call("Fetch.ProfileOwnedKeys", json!({}))

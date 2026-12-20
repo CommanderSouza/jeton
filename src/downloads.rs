@@ -553,29 +553,46 @@ impl Downloads {
                 return Ok(());
             };
             let key = item.key;
-            let mut progress = item.progress;
-            progress.installing = false;
+            let progress = std::cell::Cell::new(Progress {
+                installing: false,
+                ..item.progress
+            });
             let mut written = Instant::now();
             let mut checked = Instant::now();
+            let mut stop = false;
+            let mut limit = None;
+            let mut governor = Governor::default();
             let result = backends.transfer(
                 &item,
                 |line| {
-                    if progress.read(line) && written.elapsed() >= Duration::from_millis(500) {
-                        written = Instant::now();
-                        let _ = self.edit(|queue| report(queue, key, progress));
+                    let mut next = progress.get();
+                    if next.read(line) {
+                        progress.set(next);
+                        if written.elapsed() >= Duration::from_millis(500) {
+                            written = Instant::now();
+                            let _ = self.edit(|queue| report(queue, key, next));
+                        }
                     }
                 },
                 || {
-                    if checked.elapsed() < Duration::from_millis(500) {
-                        return false;
+                    if checked.elapsed() >= Duration::from_millis(500) {
+                        checked = Instant::now();
+                        stop = !self
+                            .read()
+                            .iter()
+                            .any(|queued| queued.key == key && queued.request.is_none());
+                        limit = crate::launch::Settings::load().download_limit();
                     }
-                    checked = Instant::now();
-                    !self
-                        .read()
-                        .iter()
-                        .any(|queued| queued.key == key && queued.request.is_none())
+                    if stop {
+                        Control::Stop
+                    } else if item.service == Service::Luna {
+                        governor.control(progress.get().done, limit, Instant::now())
+                    } else {
+                        Control::Run
+                    }
                 },
             );
+            let progress = progress.get();
             let _ = self.edit(|queue| report(queue, key, progress));
             let result = result.map_err(|error| error.to_string());
             if let Some(cancelled) = self.edit(|queue| finish(queue, key, result))? {
@@ -632,10 +649,91 @@ impl Downloads {
     }
 }
 
+/// The speed limits Settings offers, in bytes per second, after "no limit".
+pub const LIMITS: [u64; 8] = [
+    512 * 1024,
+    1024 * 1024,
+    2 * 1024 * 1024,
+    5 * 1024 * 1024,
+    10 * 1024 * 1024,
+    20 * 1024 * 1024,
+    50 * 1024 * 1024,
+    100 * 1024 * 1024,
+];
+
+/// The limit after `current` in Settings' list, wrapping to no limit.
+pub fn next_limit(current: Option<u64>) -> Option<u64> {
+    match current {
+        None => Some(LIMITS[0]),
+        Some(limit) => LIMITS.into_iter().find(|choice| *choice > limit),
+    }
+}
+
+/// How the worker steers a running helper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Run,
+    /// Freeze the helper until it falls back under the speed limit.
+    Hold,
+    /// Interrupt it for a pause or cancel.
+    Stop,
+}
+
+/// Keeps a helper without a limit of its own (Nile) under the speed limit by freezing it once
+/// it has downloaded more than the limit allows since it started.
+#[derive(Default)]
+pub struct Governor {
+    start: Option<(Instant, u64)>,
+}
+
+impl Governor {
+    pub fn control(&mut self, done: Option<u64>, limit: Option<u64>, now: Instant) -> Control {
+        let (Some(done), Some(limit)) = (done, limit) else {
+            self.start = None;
+            return Control::Run;
+        };
+        // A resumed helper counts from zero again.
+        if self.start.is_none_or(|(_, base)| done < base) {
+            self.start = Some((now, done));
+        }
+        let Some((since, base)) = self.start else {
+            return Control::Run;
+        };
+        let allowed = (now.duration_since(since).as_secs_f64() * limit as f64) as u64 + limit;
+        if done.saturating_sub(base) > allowed {
+            Control::Hold
+        } else {
+            Control::Run
+        }
+    }
+}
+
+/// Environment that loads Jeton's speed limit into the Python helpers (Legendary, gogdl).
+pub fn python_limiter() -> io::Result<Vec<(&'static str, PathBuf)>> {
+    let state = state_root()?;
+    let folder = state.join("downloads/python");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)?;
+    let script = folder.join("sitecustomize.py");
+    let source = include_str!("downloads/sitecustomize.py");
+    if fs::read_to_string(&script).ok().as_deref() != Some(source) {
+        fs::write(&script, source)?;
+    }
+    Ok(vec![
+        ("PYTHONPATH", folder),
+        ("JETON_SETTINGS", state.join("settings.json")),
+        ("JETON_BUCKET", state.join("downloads/bandwidth")),
+    ])
+}
+
 /// A size such as `512 MiB` or `9.8 GiB`.
 pub fn size_text(bytes: u64) -> String {
     let mib = bytes as f64 / MIB;
-    if mib >= 1024.0 {
+    if bytes < 1024 * 1024 {
+        format!("{} KiB", bytes / 1024)
+    } else if mib >= 1024.0 {
         format!("{:.1} GiB", mib / 1024.0)
     } else {
         format!("{mib:.0} MiB")

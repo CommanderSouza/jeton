@@ -64,6 +64,7 @@ pub enum Action {
     Uninstall,
     Properties,
     Proton,
+    Limit,
     Save,
     Download(usize),
     PauseResume,
@@ -568,6 +569,7 @@ impl App {
             }
             KeyCode::Char('h') if self.tab == Tab::Settings => self.apply(Action::Heroic),
             KeyCode::Char('c') if self.tab == Tab::Settings => self.apply(Action::Proton),
+            KeyCode::Char('d') if self.tab == Tab::Settings => self.apply(Action::Limit),
             KeyCode::Up if self.tab == Tab::Downloads && shift => self.apply(Action::MoveUp),
             KeyCode::Down if self.tab == Tab::Downloads && shift => self.apply(Action::MoveDown),
             KeyCode::Char('p') | KeyCode::Char(' ') if self.tab == Tab::Downloads => {
@@ -669,6 +671,16 @@ impl App {
                 self.notice = "Import from Heroic when no game is running or downloading.".into();
             }
             Action::Proton if self.tab == Tab::Settings => self.cycle_default_proton(),
+            Action::Limit if self.tab == Tab::Settings => {
+                let limit = downloads::next_limit(self.settings.download_limit());
+                self.settings.set_download_limit(limit);
+                self.notice = match self.persist() {
+                    Ok(()) => limit.map_or("● Downloads run at full speed".into(), |limit| {
+                        format!("● Downloads limited to {}/s", downloads::size_text(limit))
+                    }),
+                    Err(error) => error.to_string(),
+                };
+            }
             Action::Properties if self.tab == Tab::Library => self.open_properties(),
             Action::Save => self.save_properties(),
             Action::Sync => {

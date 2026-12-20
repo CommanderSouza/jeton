@@ -274,27 +274,42 @@ impl Itch {
                 job
             }
         };
+        let mut limit = crate::launch::Settings::load().download_limit();
+        butler.call("Network.SetBandwidthThrottle", throttle(limit))?;
+        let mut checked = Instant::now();
         let mut total = None;
         let mut last = None;
         butler.call_with(
             "Install.Perform",
             json!({ "id": job.id, "stagingFolder": job.staging }),
-            |method, params| match method {
-                "TaskStarted" => {
-                    total = params["totalSize"].as_u64().filter(|size| *size > 0);
-                    if params["type"] == "install" {
-                        println!("= Installing");
+            |method, params| {
+                match method {
+                    "TaskStarted" => {
+                        total = params["totalSize"].as_u64().filter(|size| *size > 0);
+                        if params["type"] == "install" {
+                            println!("= Installing");
+                        }
                     }
-                }
-                "Progress" => {
-                    if let Some(line) = progress_line(params, total)
-                        && last.as_ref() != Some(&line)
-                    {
-                        println!("{line}");
-                        last = Some(line);
+                    "Progress" => {
+                        if let Some(line) = progress_line(params, total)
+                            && last.as_ref() != Some(&line)
+                        {
+                            println!("{line}");
+                            last = Some(line);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
+                // A speed limit changed in Settings applies to the running download.
+                if checked.elapsed() < Duration::from_secs(1) {
+                    return None;
+                }
+                checked = Instant::now();
+                let now = crate::launch::Settings::load().download_limit();
+                (now != limit).then(|| {
+                    limit = now;
+                    ("Network.SetBandwidthThrottle", throttle(limit))
+                })
             },
         )?;
         pending.remove(&game);
@@ -433,6 +448,14 @@ impl Itch {
 
 fn install_root() -> io::Result<PathBuf> {
     crate::backends::install_base(crate::backends::Service::Itch)
+}
+
+/// butler's bandwidth throttle for a limit in bytes per second; butler counts kilobits.
+fn throttle(limit: Option<u64>) -> Value {
+    match limit {
+        Some(limit) => json!({ "enabled": true, "rate": (limit * 8 / 1024).max(1) }),
+        None => json!({ "enabled": false, "rate": 0 }),
+    }
 }
 
 /// butler's progress in the form the other helpers print, for the download worker.
@@ -741,14 +764,14 @@ impl Butler {
     }
 
     fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
-        self.call_with(method, params, |_, _| {})
+        self.call_with(method, params, |_, _| None)
     }
 
     fn call_with(
         &mut self,
         method: &str,
         params: Value,
-        mut notify: impl FnMut(&str, &Value),
+        mut notify: impl FnMut(&str, &Value) -> Option<(&'static str, Value)>,
     ) -> io::Result<Value> {
         self.next += 1;
         let id = self.next;
@@ -775,7 +798,14 @@ impl Butler {
                     }
                     return Ok(message["result"].take());
                 }
-                (None, Some(name)) => notify(name, &message["params"]),
+                (None, Some(name)) => {
+                    // A notification may prompt a request of its own; its reply is skipped.
+                    if let Some((method, params)) = notify(name, &message["params"]) {
+                        self.next += 1;
+                        let request = self.next;
+                        self.send(&json!({ "jsonrpc": "2.0", "id": request, "method": method, "params": params }))?;
+                    }
+                }
                 _ => {}
             }
         }

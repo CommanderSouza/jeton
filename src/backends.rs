@@ -14,6 +14,7 @@ use std::{
 };
 
 use crate::{
+    downloads::Control,
     epic::{Account, Epic, Game, Operation, single_line},
     gog::Gog,
     itch::Itch,
@@ -164,7 +165,7 @@ impl Backends {
         &self,
         item: &crate::downloads::Item,
         line: impl FnMut(&str),
-        stop: impl FnMut() -> bool,
+        control: impl FnMut() -> crate::downloads::Control,
     ) -> io::Result<()> {
         let id = item.id.as_str();
         let command = if item.service == Service::Itch {
@@ -188,8 +189,12 @@ impl Backends {
                 Service::Luna => self.luna.transfer(id, folder),
                 _ => self.gog.transfer(id, folder),
             }
-        }?;
-        if let Some(error) = observed(command, line, stop)? {
+        };
+        let mut command = command?;
+        if matches!(item.service, Service::Epic | Service::Gog) {
+            command.envs(crate::downloads::python_limiter()?);
+        }
+        if let Some(error) = observed(command, line, control)? {
             return Err(io::Error::other(error));
         }
         let (games, _) = self.cached(item.service)?;
@@ -240,13 +245,14 @@ pub fn install_base(service: Service) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))
 }
 
-/// Runs a store helper, passing its output lines to `line` and diagnosing failures. When
-/// `stop` asks for it, the helper's process group gets SIGINT, which every helper treats as a
-/// pause, then SIGTERM and SIGKILL if it lingers.
+/// Runs a store helper, passing its output lines to `line` and diagnosing failures. `control`
+/// is asked about four times a second: `Hold` freezes the helper's process group with SIGSTOP
+/// until it says `Run`, and `Stop` sends SIGINT, which every helper treats as a pause, then
+/// SIGTERM and SIGKILL if it lingers.
 pub fn observed(
     mut command: Command,
     mut line: impl FnMut(&str),
-    mut stop: impl FnMut() -> bool,
+    mut control: impl FnMut() -> Control,
 ) -> io::Result<Option<String>> {
     let mut child = command
         .stdin(Stdio::null())
@@ -273,7 +279,10 @@ pub fn observed(
     }
     drop(send);
     let group = -(child.id() as i32);
+    // SAFETY: kill only sends a signal to the helper's own process group.
+    let signal = |signal| unsafe { libc::kill(group, signal) };
     let mut stopped: Option<Instant> = None;
+    let mut held = false;
     let mut reason = None;
     loop {
         match receive.recv_timeout(Duration::from_millis(250)) {
@@ -282,17 +291,32 @@ pub fn observed(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let signal = match stopped {
-            None if stop() => {
-                stopped = Some(Instant::now());
-                libc::SIGINT
+        if let Some(since) = stopped {
+            if since.elapsed() >= Duration::from_secs(30) {
+                signal(libc::SIGKILL);
+            } else if since.elapsed() >= Duration::from_secs(10) {
+                signal(libc::SIGTERM);
             }
-            Some(since) if since.elapsed() >= Duration::from_secs(30) => libc::SIGKILL,
-            Some(since) if since.elapsed() >= Duration::from_secs(10) => libc::SIGTERM,
-            _ => continue,
-        };
-        // SAFETY: kill only sends a signal to the helper's own process group.
-        unsafe { libc::kill(group, signal) };
+            continue;
+        }
+        match control() {
+            Control::Stop => {
+                stopped = Some(Instant::now());
+                if held {
+                    signal(libc::SIGCONT);
+                }
+                signal(libc::SIGINT);
+            }
+            Control::Hold if !held => {
+                held = true;
+                signal(libc::SIGSTOP);
+            }
+            Control::Run if held => {
+                held = false;
+                signal(libc::SIGCONT);
+            }
+            _ => {}
+        }
     }
     if child.wait()?.success() {
         Ok(None)

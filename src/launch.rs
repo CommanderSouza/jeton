@@ -94,6 +94,9 @@ pub struct Settings {
     proton: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     store: Option<String>,
+    /// The download speed limit in bytes per second. The helpers read it from this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    download_limit: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     games: BTreeMap<String, GameSettings>,
 }
@@ -160,6 +163,15 @@ impl Settings {
 
     pub fn set_store_filter(&mut self, store: Option<&str>) {
         self.store = store.map(str::to_owned);
+    }
+
+    /// The download speed limit in bytes per second, if one is set.
+    pub fn download_limit(&self) -> Option<u64> {
+        self.download_limit.filter(|limit| *limit > 0)
+    }
+
+    pub fn set_download_limit(&mut self, limit: Option<u64>) {
+        self.download_limit = limit.filter(|limit| *limit > 0);
     }
 
     /// The game's own Proton choice, if it overrides the default.

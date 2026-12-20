@@ -74,6 +74,7 @@ fn time_left_falls_back_to_speed_and_size() {
 #[test]
 fn sizes_and_times_read_naturally() {
     assert_eq!(size_text(512 * MIB_U), "512 MiB");
+    assert_eq!(size_text(512 * 1024), "512 KiB");
     assert_eq!(size_text(9 * 1024 * MIB_U + 820 * MIB_U), "9.8 GiB");
     assert_eq!(time_text(45), "45 s");
     assert_eq!(time_text(61), "2 min");
@@ -299,10 +300,121 @@ fn a_stop_request_interrupts_the_helper() {
     let result = crate::backends::observed(
         command,
         |line| lines.push(line.to_owned()),
-        || started.elapsed() > Duration::from_millis(300),
+        || {
+            if started.elapsed() > Duration::from_millis(300) {
+                Control::Stop
+            } else {
+                Control::Run
+            }
+        },
     )
     .unwrap();
     assert_eq!(result.as_deref(), Some("Stopped."));
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(lines, ["= Progress: 50.00 5/10, ETA: 00:00:01"]);
+}
+
+#[test]
+fn a_held_helper_is_frozen_and_released() {
+    // The helper counts while it runs; frozen, it misses the window it was given.
+    let mut command = Command::new("sh");
+    command.args([
+        "-c",
+        "for i in 1 2 3 4 5 6 7 8; do echo tick; sleep 0.1; done",
+    ]);
+    let started = Instant::now();
+    let mut ticks = 0;
+    let result = crate::backends::observed(
+        command,
+        |_| ticks += 1,
+        || {
+            let elapsed = started.elapsed();
+            if elapsed > Duration::from_millis(150) && elapsed < Duration::from_millis(1150) {
+                Control::Hold
+            } else {
+                Control::Run
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(result, None);
+    assert_eq!(ticks, 8);
+    assert!(started.elapsed() >= Duration::from_millis(1500));
+}
+
+#[test]
+fn the_governor_holds_a_helper_that_runs_ahead_of_the_limit() {
+    let mut governor = Governor::default();
+    let start = Instant::now();
+    let limit = Some(MIB_U);
+    assert_eq!(governor.control(Some(0), limit, start), Control::Run);
+    // One second of burst is allowed, then the average must stay at the limit.
+    let later = start + Duration::from_secs(2);
+    assert_eq!(
+        governor.control(Some(3 * MIB_U), limit, later),
+        Control::Run
+    );
+    assert_eq!(
+        governor.control(Some(4 * MIB_U), limit, later),
+        Control::Hold
+    );
+    assert_eq!(
+        governor.control(Some(4 * MIB_U), limit, start + Duration::from_secs(3)),
+        Control::Run
+    );
+    // No limit, or a helper that starts counting again, resets it.
+    assert_eq!(governor.control(Some(9 * MIB_U), None, later), Control::Run);
+    assert_eq!(governor.control(Some(0), limit, later), Control::Run);
+}
+
+#[test]
+fn limits_cycle_through_the_choices_and_back_to_none() {
+    assert_eq!(next_limit(None), Some(512 * 1024));
+    assert_eq!(next_limit(Some(512 * 1024)), Some(MIB_U));
+    assert_eq!(next_limit(Some(100 * MIB_U)), None);
+    assert_eq!(next_limit(Some(3 * MIB_U)), Some(5 * MIB_U));
+}
+
+#[test]
+fn python_helpers_read_at_the_speed_limit() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let site = temp.path().join("site");
+    fs::create_dir(&site).unwrap();
+    fs::write(
+        site.join("sitecustomize.py"),
+        include_str!("sitecustomize.py"),
+    )
+    .unwrap();
+    let settings = temp.path().join("settings.json");
+    fs::write(&settings, format!(r#"{{"download_limit":{}}}"#, 4 * MIB_U)).unwrap();
+    // 12 MiB through a socket pair: one second of burst, then two seconds at 4 MiB/s.
+    let script = r#"
+import socket, threading, time
+a, b = socket.socketpair()
+data = b"x" * (12 * 1024 * 1024)
+threading.Thread(target=lambda: (a.sendall(data), a.close()), daemon=True).start()
+start = time.monotonic()
+total = 0
+while True:
+    chunk = b.recv(65536)
+    if not chunk:
+        break
+    total += len(chunk)
+print(total, round(time.monotonic() - start, 2))
+"#;
+    let output = Command::new("python3")
+        .args(["-c", script])
+        .env("PYTHONPATH", &site)
+        .env("JETON_SETTINGS", &settings)
+        .env("JETON_BUCKET", temp.path().join("bucket"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut words = text.split_whitespace();
+    assert_eq!(words.next(), Some("12582912"), "{text}");
+    let seconds: f64 = words.next().unwrap().parse().unwrap();
+    assert!((1.7..3.5).contains(&seconds), "took {seconds} s");
 }
