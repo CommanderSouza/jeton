@@ -11,6 +11,7 @@ mod graphics;
 mod heroic;
 mod itch;
 mod luna;
+mod progress;
 mod ui;
 mod umu;
 

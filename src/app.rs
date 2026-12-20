@@ -2,7 +2,9 @@
 
 use std::{
     io,
+    path::PathBuf,
     thread::{self, JoinHandle},
+    time::{Instant, SystemTime},
 };
 
 use ratatui::{
@@ -16,6 +18,7 @@ use crate::{
     demo::{self, STORES},
     downloads::{Downloads, Transfer, TransferState},
     epic::{Account, Game, Operation, Status},
+    progress,
     ui::Targets,
 };
 
@@ -79,8 +82,18 @@ pub struct App {
     downloads: Option<Downloads>,
     pub transfer: Option<Transfer>,
     launch: Option<JoinHandle<io::Result<()>>>,
+    starting: Option<Starting>,
     games: Vec<Game>,
     sync: Option<JoinHandle<Vec<Refresh>>>,
+}
+
+/// A game launch whose log is followed to show what the start-up is doing.
+struct Starting {
+    title: String,
+    log: Option<PathBuf>,
+    clock: Instant,
+    since: SystemTime,
+    stage: Option<progress::Stage>,
 }
 
 struct Refresh {
@@ -223,9 +236,22 @@ impl App {
                 self.load_cached(service);
             }
         }
+        if let Some(starting) = &mut self.starting {
+            if let Some(path) = &starting.log
+                && let Some(stage) = progress::read(path, starting.since)
+            {
+                starting.stage = Some(stage);
+            }
+            self.notice = progress::status(
+                &starting.title,
+                starting.stage.as_ref(),
+                starting.clock.elapsed(),
+            );
+        }
         if self.launch.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(job) = self.launch.take()
         {
+            self.starting = None;
             self.notice = match job.join() {
                 Ok(Ok(())) => "Game closed.".into(),
                 Ok(Err(error)) => error.to_string(),
@@ -529,9 +555,15 @@ impl App {
                     self.transfer = downloads.current();
                 }
             }
-            Operation::Play(_) if !self.download_running() && self.launch.is_none() => {
+            Operation::Play(ref id) if !self.download_running() && self.launch.is_none() => {
                 if let Some(backends) = self.backends.clone() {
-                    self.notice = format!("▶ Starting {title}…");
+                    self.starting = Some(Starting {
+                        log: crate::backends::GameLog::path(service.log_store(), id).ok(),
+                        title,
+                        clock: Instant::now(),
+                        since: SystemTime::now(),
+                        stage: None,
+                    });
                     self.launch = Some(thread::spawn(move || backends.run(service, &operation)));
                 }
             }

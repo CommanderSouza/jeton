@@ -77,7 +77,9 @@ the game's umu ID on its first launch so umu can apply its Proton fixes, and rem
 Each launch writes the store helper and game output to
 `${XDG_STATE_HOME:-$HOME/.local/state}/jeton/logs/<store>-<id>.log`, replacing the previous run.
 Epic sign-in codes in the log are masked after the game exits. When a launch fails, the status
-line shows the reason Jeton recognised and the log path.
+line shows the reason Jeton recognised and the log path. While a game starts, the status line shows
+a spinner, the elapsed time and the current step read from that log (downloading Proton, updating
+and verifying the Steam runtime, logging in), then switches to a running state.
 
 ## Controls
 
@@ -93,7 +95,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.7.0/ -o packaging/arch/jeton-0.7.0.tar.gz HEAD
+git archive --prefix=jeton-0.7.1/ -o packaging/arch/jeton-0.7.1.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 

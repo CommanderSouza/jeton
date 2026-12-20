@@ -42,6 +42,16 @@ impl Service {
             Self::Itch => "itch.io",
         }
     }
+
+    /// The store name that prefixes this service's game logs.
+    pub fn log_store(self) -> &'static str {
+        match self {
+            Self::Epic => "epic",
+            Self::Luna => "amazon",
+            Self::Gog => "gog",
+            Self::Itch => "itchio",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -290,13 +300,18 @@ pub struct GameLog {
 }
 
 impl GameLog {
+    pub fn path(store: &str, id: &str) -> io::Result<PathBuf> {
+        Ok(crate::epic::state_root()?
+            .join("logs")
+            .join(format!("{store}-{id}.log")))
+    }
+
     pub fn create(store: &str, id: &str) -> io::Result<Self> {
-        let directory = crate::epic::state_root()?.join("logs");
+        let path = Self::path(store, id)?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&directory)?;
-        let path = directory.join(format!("{store}-{id}.log"));
+            .create(path.parent().unwrap_or(&path))?;
         OpenOptions::new()
             .create(true)
             .truncate(true)
