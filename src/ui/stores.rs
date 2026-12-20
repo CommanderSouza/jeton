@@ -89,7 +89,7 @@ pub fn draw(
     });
 
     if inner.height < 15 || inner.width < 76 {
-        let lines: Vec<_> = STORES
+        let lines: Vec<_> = STORES[..Service::ALL.len()]
             .iter()
             .enumerate()
             .map(|(index, store)| {

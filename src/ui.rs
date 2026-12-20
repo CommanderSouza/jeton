@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{Action, App, Properties, Tab},
+    app::{Action, App, Form, Properties, Tab},
     backends::Service,
     demo::STORES,
     downloads::{self, Item, State},
@@ -152,6 +152,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Service::Luna => "Luna login",
                 Service::Gog => "GOG login",
                 Service::Itch => "itch.io login",
+                Service::Custom => "Sign in",
             };
             actions.insert(0, shortcut("l", label, Action::Login(service)));
             if area.width >= 72 {
@@ -173,6 +174,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             if area.width < 36 {
                 actions.retain(|(_, action)| !matches!(action, Action::Filter));
             }
+            let custom = game.store == Service::Custom as usize;
             let primary = match game.status {
                 Status::Available => shortcut("i", "Install", Action::Install),
                 Status::Update if area.width < 87 => shortcut("i", "Update", Action::Install),
@@ -182,7 +184,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             if area.width >= 100 {
                 actions.insert(1, shortcut("o", "Options", Action::Properties));
             }
-            if area.width >= 87 {
+            if area.width >= 87 && custom {
+                actions.insert(1, shortcut("u", "Remove", Action::Uninstall));
+                actions.insert(1, shortcut("e", "Edit", Action::EditGame));
+            } else if area.width >= 87 {
                 if game.status == Status::Update
                     || (game.store == Service::Gog as usize && game.status == Status::Installed)
                 {
@@ -194,6 +199,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
             }
         }
     }
+    if app.tab == Tab::Library && area.width >= 112 {
+        let at = actions.len() - 2;
+        actions.insert(at, shortcut("a", "Add game", Action::AddGame));
+    }
     buttons(frame, footer, actions, targets);
 
     if let Some(item) = app
@@ -203,6 +212,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
         targets.areas.clear();
         targets.list = Rect::default();
         confirm_cancel(frame, area, item, targets);
+    } else if let Some((_, title)) = &app.confirm_remove {
+        targets.areas.clear();
+        targets.list = Rect::default();
+        confirm_remove(frame, area, title, targets);
+    } else if let Some(form) = &app.form {
+        targets.areas.clear();
+        targets.list = Rect::default();
+        self::form(frame, area, form, targets);
     } else if let Some(properties) = &app.properties {
         targets.areas.clear();
         targets.list = Rect::default();
@@ -211,7 +228,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
         targets.areas.clear();
         targets.list = Rect::default();
         let width = area.width.saturating_sub(2).min(44);
-        let height = area.height.min(13);
+        let height = area.height.min(14);
         let overlay = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -240,6 +257,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                     Line::from("  q           Quit")
                 },
                 Line::from("  o options / c Proton / d speed"),
+                Line::from("  a add game / e edit / u remove"),
                 Line::from("  Downloads: p pause  c cancel"),
             ],
         );
@@ -327,6 +345,108 @@ fn properties(
         [
             shortcut("Enter", "Save", Action::Save),
             shortcut("Esc", "Cancel", Action::Back),
+        ],
+        targets,
+    );
+}
+
+/// The add and edit form of a custom game.
+fn form(frame: &mut Frame, area: Rect, form: &Form, targets: &mut Targets) {
+    let width = area.width.saturating_sub(2).min(76);
+    let height = area.height.min(15);
+    let overlay = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, overlay);
+    let room = usize::from(width).saturating_sub(17);
+    let mut lines = vec![Line::from("")];
+    for (index, label) in Form::LABELS.into_iter().enumerate() {
+        let focused = index == form.focus;
+        let value = form.field(index);
+        let marker = if focused { "▌" } else { " " };
+        let shown = if value.is_empty() && !focused {
+            Span::raw(format!(
+                " {}",
+                [
+                    "required",
+                    "required · full path, ~ for home",
+                    "optional",
+                    "optional · the executable's folder",
+                    "optional · a PNG, JPEG or WebP file",
+                ][index]
+            ))
+            .fg(QUIET)
+        } else {
+            // The end of a long value stays in view, where typing happens.
+            let tail: String = value.chars().rev().take(room).collect();
+            let tail: String = tail.chars().rev().collect();
+            let text = format!(" {tail}{}", if focused { "▏" } else { "" });
+            if focused {
+                Span::styled(text, selected_style())
+            } else {
+                Span::raw(text)
+            }
+        };
+        lines.push(Line::from(vec![
+            Span::raw(format!("{marker} {label:<11}")).fg(ACCENT),
+            shown,
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(
+        Line::from("  A .exe, .bat or .msi runs with Proton; Linux programs run as they are.")
+            .fg(QUIET),
+    );
+    lines.push(Line::from("  Tab or ↑↓ moves between fields. Ctrl+U clears one.").fg(QUIET));
+    if let Some(error) = &form.error {
+        lines.push(Line::from(format!("  {error}")).fg(Color::Red));
+    }
+    let title = if form.editing.is_some() {
+        " ✎ Edit game "
+    } else {
+        " ✚ Add game "
+    };
+    display(frame, overlay, title, lines);
+    buttons(
+        frame,
+        Rect::new(overlay.x + 2, overlay.bottom() - 2, width - 4, 1),
+        [
+            shortcut("Enter", "Save", Action::Save),
+            shortcut("Esc", "Cancel", Action::Back),
+        ],
+        targets,
+    );
+}
+
+fn confirm_remove(frame: &mut Frame, area: Rect, title: &str, targets: &mut Targets) {
+    let width = area.width.saturating_sub(2).min(60);
+    let height = area.height.min(8);
+    let overlay = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, overlay);
+    display(
+        frame,
+        overlay,
+        " ✕ Remove game ",
+        vec![
+            Line::from(""),
+            Line::from(format!("  Remove {title} from the library?")).bold(),
+            Line::from("  Its game folder and Wine prefix stay on disk.").fg(QUIET),
+        ],
+    );
+    buttons(
+        frame,
+        Rect::new(overlay.x + 2, overlay.bottom() - 2, width - 4, 1),
+        [
+            shortcut("y", "Remove", Action::ConfirmRemove),
+            shortcut("n", "Keep", Action::Back),
         ],
         targets,
     );
@@ -610,7 +730,7 @@ fn library(
         } else if app.installed_only && app.filter.is_empty() {
             "  No installed games. Press v to show all games."
         } else if app.filter.is_empty() {
-            "  Sign in from Settings, then refresh with F5."
+            "  Sign in from Settings and refresh with F5, or press a to add a game."
         } else {
             "  No games match this filter."
         };

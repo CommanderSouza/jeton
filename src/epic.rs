@@ -363,7 +363,7 @@ pub(crate) fn check_umu() -> io::Result<()> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Install umu-launcher to play Epic games.",
+            "Install umu-launcher to play Windows games.",
         ))
     }
 }

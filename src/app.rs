@@ -15,6 +15,7 @@ use ratatui::{
 use crate::{
     artwork::Artwork,
     backends::{Backends, Service},
+    custom::{self, Draft, Library},
     demo::{self, STORES},
     downloads::{self, Downloads, Item, State},
     epic::{Account, Game, Operation, Status},
@@ -63,6 +64,9 @@ pub enum Action {
     Install,
     Uninstall,
     Properties,
+    AddGame,
+    EditGame,
+    ConfirmRemove,
     Proton,
     Limit,
     Save,
@@ -73,6 +77,41 @@ pub enum Action {
     MoveUp,
     MoveDown,
     ClearFinished,
+}
+
+/// The add or edit form of a custom game.
+pub struct Form {
+    /// The id of the game being edited; `None` adds a new one.
+    pub editing: Option<String>,
+    pub draft: Draft,
+    pub focus: usize,
+    pub error: Option<String>,
+}
+
+impl Form {
+    pub const LABELS: [&str; 5] = ["Title", "Executable", "Arguments", "Folder", "Image"];
+
+    pub fn field(&self, index: usize) -> &str {
+        let draft = &self.draft;
+        [
+            &draft.title,
+            &draft.executable,
+            &draft.arguments,
+            &draft.folder,
+            &draft.image,
+        ][index]
+    }
+
+    fn field_mut(&mut self) -> &mut String {
+        let draft = &mut self.draft;
+        match self.focus {
+            0 => &mut draft.title,
+            1 => &mut draft.executable,
+            2 => &mut draft.arguments,
+            3 => &mut draft.folder,
+            _ => &mut draft.image,
+        }
+    }
 }
 
 /// The per-game Proton and launch options being edited.
@@ -108,6 +147,11 @@ pub struct App {
     pub artwork: Artwork,
     pub settings: Settings,
     pub properties: Option<Properties>,
+    pub form: Option<Form>,
+    /// The id and title of the custom game whose removal waits for confirmation.
+    pub confirm_remove: Option<(String, String)>,
+    /// The custom games of the demo; live games are read from disk for each change.
+    custom: Library,
     downloads: Option<Downloads>,
     pub queue: Vec<Item>,
     pub download_selected: usize,
@@ -139,8 +183,13 @@ struct Refresh {
 
 impl App {
     pub fn demo() -> Self {
+        let custom = demo::custom();
+        let mut games = demo::library();
+        games.extend(custom.games());
+        games.sort_by_cached_key(|game| game.title.to_lowercase());
         Self {
-            games: demo::library(),
+            games,
+            custom,
             queue: demo::downloads(),
             notice: "◇ Demo library · no accounts connected".into(),
             ..Self::default()
@@ -169,7 +218,7 @@ impl App {
             .and_then(|(backends, downloads)| crate::migrate::run(backends, downloads, false).ok())
             .map_or(0, |report| report.iter().filter(|(ok, _)| *ok).count());
         let needs_metadata = app.load_cached(Service::Epic);
-        for service in &Service::ALL[1..] {
+        for service in Service::ALL[1..].iter().chain([&Service::Custom]) {
             app.load_cached(*service);
         }
         if needs_metadata && app.accounts[0].is_signed_in() {
@@ -221,13 +270,17 @@ impl App {
             .sort_by_cached_key(|game| game.title.to_lowercase());
         self.select_first();
         if let Some((store, id)) = selected {
-            self.selected = self
-                .games()
-                .iter()
-                .position(|game| game.store == store && game.id.as_ref() == Some(&id))
-                .unwrap_or(0);
+            self.select_game(store, &id);
         }
         self.details &= !self.games().is_empty();
+    }
+
+    fn select_game(&mut self, store: usize, id: &str) {
+        self.selected = self
+            .games()
+            .iter()
+            .position(|game| game.store == store && game.id.as_deref() == Some(id))
+            .unwrap_or(0);
     }
 
     pub fn refresh(&mut self, requested: Option<Service>) {
@@ -429,7 +482,7 @@ impl App {
     pub fn filter_stores(&self) -> Vec<usize> {
         (0..STORES.len())
             .filter(|store| {
-                self.accounts[*store].is_signed_in()
+                self.accounts.get(*store).is_some_and(Account::is_signed_in)
                     || self.games.iter().any(|game| game.store == *store)
             })
             .collect()
@@ -482,8 +535,16 @@ impl App {
                         KeyCode::Char('n') | KeyCode::Esc => self.apply(Action::Back),
                         _ => {}
                     }
+                } else if self.confirm_remove.is_some() {
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Enter => self.apply(Action::ConfirmRemove),
+                        KeyCode::Char('n') | KeyCode::Esc => self.apply(Action::Back),
+                        _ => {}
+                    }
                 } else if self.properties.is_some() {
                     self.properties_key(key.code, key.modifiers);
+                } else if self.form.is_some() {
+                    self.form_key(key.code, key.modifiers);
                 } else if self.filtering {
                     match key.code {
                         KeyCode::Esc | KeyCode::Enter => self.filtering = false,
@@ -577,6 +638,8 @@ impl App {
             }
             KeyCode::Char('c') if self.tab == Tab::Downloads => self.apply(Action::Cancel),
             KeyCode::Char('x') if self.tab == Tab::Downloads => self.apply(Action::ClearFinished),
+            KeyCode::Char('a') if self.tab == Tab::Library => self.apply(Action::AddGame),
+            KeyCode::Char('e') if self.tab == Tab::Library => self.apply(Action::EditGame),
             KeyCode::Char('o') => self.apply(Action::Properties),
             KeyCode::Char('p') => self.apply(Action::Play),
             KeyCode::Char('i') => self.apply(Action::Install),
@@ -627,7 +690,9 @@ impl App {
             }
             Action::Help => self.help = !self.help,
             Action::Back if self.confirm_cancel.is_some() => self.confirm_cancel = None,
+            Action::Back if self.confirm_remove.is_some() => self.confirm_remove = None,
             Action::Back if self.properties.is_some() => self.properties = None,
+            Action::Back if self.form.is_some() => self.form = None,
             Action::Back if self.help => self.help = false,
             Action::Back if self.filtering => self.filtering = false,
             Action::Back if self.details => self.details = false,
@@ -682,9 +747,27 @@ impl App {
                 };
             }
             Action::Properties if self.tab == Tab::Library => self.open_properties(),
+            Action::Save if self.form.is_some() => self.save_form(),
             Action::Save => self.save_properties(),
+            Action::AddGame if self.tab == Tab::Library && !self.help => {
+                self.filtering = false;
+                self.form = Some(Form {
+                    editing: None,
+                    draft: Draft::default(),
+                    focus: 0,
+                    error: None,
+                });
+            }
+            Action::EditGame if self.tab == Tab::Library && !self.help => self.edit_custom(),
+            Action::Uninstall if self.tab == Tab::Library && self.selected_custom().is_some() => {
+                if let Some((id, title)) = self.selected_custom() {
+                    self.confirm_remove = Some((id, title));
+                }
+            }
+            Action::ConfirmRemove => self.remove_custom(),
             Action::Sync => {
                 self.artwork.retry_failed();
+                self.load_cached(Service::Custom);
                 self.refresh(None);
             }
             Action::Play | Action::Install | Action::Uninstall
@@ -1018,6 +1101,160 @@ impl App {
         };
     }
 
+    /// The id and title of the selected game when it is a custom game.
+    fn selected_custom(&self) -> Option<(String, String)> {
+        let game = self.games().get(self.selected).copied()?;
+        if game.store != Service::Custom as usize {
+            return None;
+        }
+        Some((game.id.clone()?, game.title.clone()))
+    }
+
+    /// The current custom games list: from disk, or the demo's in memory.
+    fn custom_library(&self) -> io::Result<Library> {
+        match &self.backends {
+            Some(backends) => backends.custom().open(),
+            None => Ok(self.custom.clone()),
+        }
+    }
+
+    /// Saves a changed custom games list and shows it in the library.
+    fn store_custom(&mut self, library: Library) -> io::Result<()> {
+        library.save()?;
+        self.replace_library(Service::Custom, library.games());
+        self.custom = library;
+        Ok(())
+    }
+
+    fn edit_custom(&mut self) {
+        let Some((id, title)) = self.selected_custom() else {
+            if !self.games().is_empty() {
+                self.notice =
+                    "Only custom games can be edited. Press a to add one, o for launch options."
+                        .into();
+            }
+            return;
+        };
+        match self.custom_library() {
+            Ok(library) => match library.get(&id) {
+                Some(entry) => {
+                    self.filtering = false;
+                    self.form = Some(Form {
+                        draft: Draft::from_entry(entry),
+                        editing: Some(id),
+                        focus: 0,
+                        error: None,
+                    });
+                }
+                None => self.notice = format!("{title} is no longer in custom.json. Press F5."),
+            },
+            Err(error) => self.notice = error.to_string(),
+        }
+    }
+
+    fn form_key(&mut self, key: KeyCode, modifiers: KeyModifiers) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        form.error = None;
+        let count = Form::LABELS.len();
+        match key {
+            KeyCode::Esc => self.form = None,
+            KeyCode::Enter => self.save_form(),
+            KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % count,
+            KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + count - 1) % count,
+            KeyCode::Backspace => {
+                form.field_mut().pop();
+            }
+            KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                form.field_mut().clear()
+            }
+            KeyCode::Char(character)
+                if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                form.field_mut().push(character)
+            }
+            _ => {}
+        }
+    }
+
+    fn save_form(&mut self) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let home = crate::epic::absolute_env("HOME");
+        let entry = match form.draft.validate(home.as_deref()) {
+            Ok(entry) => entry,
+            Err(reason) => {
+                form.error = Some(reason);
+                return;
+            }
+        };
+        let editing = form.editing.clone();
+        let title = entry.title.clone();
+        let result = self.custom_library().and_then(|mut library| {
+            let id = match &editing {
+                Some(id) => {
+                    if !library.update(id, entry) {
+                        return Err(io::Error::other("This game is no longer in the library."));
+                    }
+                    id.clone()
+                }
+                None => library.add(entry),
+            };
+            self.store_custom(library)?;
+            Ok(id)
+        });
+        match result {
+            Ok(id) => {
+                self.form = None;
+                self.filter.clear();
+                if self
+                    .store_filter
+                    .is_some_and(|store| store != Service::Custom as usize)
+                {
+                    self.set_store_filter(None);
+                }
+                self.select_game(Service::Custom as usize, &id);
+                self.notice = format!(
+                    "● {} {title}",
+                    if editing.is_some() { "Saved" } else { "Added" }
+                );
+            }
+            Err(error) => {
+                if let Some(form) = &mut self.form {
+                    form.error = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    /// Drops the confirmed custom game from the library, with its launch settings. Its game
+    /// folder and prefix stay on disk.
+    fn remove_custom(&mut self) {
+        let Some((id, title)) = self.confirm_remove.take() else {
+            return;
+        };
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|(service, playing)| *service == Service::Custom && *playing == id)
+        {
+            self.notice = format!("Close {title} before removing it.");
+            return;
+        }
+        let result = self.custom_library().and_then(|mut library| {
+            library.remove(&id);
+            self.store_custom(library)
+        });
+        self.settings
+            .set_game(custom::STORE, &id, None, String::new());
+        self.notice = match result.and_then(|()| self.persist()) {
+            Ok(()) => format!("● Removed {title} from the library; its files stay on disk"),
+            Err(error) => error.to_string(),
+        };
+    }
+
     fn cycle_default_proton(&mut self) {
         let current = self.settings.default_proton();
         let Some(next) = cycle(&launch::discover_all(), Some(&current), 1, false) else {
@@ -1301,6 +1538,77 @@ mod tests {
         assert!(app.queue.iter().all(|item| item.title != "Cinder Atlas"));
         app.key(KeyCode::Char('x'), KeyModifiers::NONE, 5);
         assert!(app.queue.iter().all(Item::pending));
+    }
+
+    #[test]
+    fn custom_games_are_added_edited_and_removed_from_the_library() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let render = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            let mut graphics = crate::graphics::Graphics::new();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, app, &mut Targets::default(), &mut graphics))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let type_text = |app: &mut App, text: &str| {
+            for character in text.chars() {
+                app.handle(
+                    Event::Key(KeyCode::Char(character).into()),
+                    &Targets::default(),
+                );
+            }
+        };
+        let custom = Service::Custom as usize;
+        let mut app = App::demo();
+        assert!(app.filter_stores().contains(&custom));
+        app.set_store_filter(Some(custom));
+        assert_eq!(app.games().len(), 1);
+        assert!(render(&mut app).contains("a Add game"));
+
+        app.key(KeyCode::Char('a'), KeyModifiers::NONE, 5);
+        assert!(render(&mut app).contains("Add game"));
+        app.handle(Event::Key(KeyCode::Enter.into()), &Targets::default());
+        assert!(app.form.as_ref().is_some_and(|form| form.error.is_some()));
+        type_text(&mut app, "Shell Quest");
+        app.handle(Event::Key(KeyCode::Tab.into()), &Targets::default());
+        type_text(&mut app, "/bin/sh");
+        app.handle(Event::Key(KeyCode::Enter.into()), &Targets::default());
+        assert!(
+            app.form.is_none(),
+            "{:?}",
+            app.form.as_ref().map(|f| &f.error)
+        );
+        assert_eq!(app.games().len(), 2);
+        assert_eq!(app.games()[app.selected].title, "Shell Quest");
+        assert_eq!(app.games()[app.selected].id.as_deref(), Some("shell-quest"));
+
+        app.key(KeyCode::Char('e'), KeyModifiers::NONE, 5);
+        assert_eq!(app.form.as_ref().unwrap().draft.executable, "/bin/sh");
+        app.handle(Event::Key(KeyCode::Char('!').into()), &Targets::default());
+        app.handle(Event::Key(KeyCode::Enter.into()), &Targets::default());
+        assert_eq!(app.games()[app.selected].title, "Shell Quest!");
+        assert_eq!(app.games()[app.selected].id.as_deref(), Some("shell-quest"));
+
+        app.key(KeyCode::Char('u'), KeyModifiers::NONE, 5);
+        assert!(render(&mut app).contains("Wine prefix stay on disk"));
+        app.handle(Event::Key(KeyCode::Char('y').into()), &Targets::default());
+        assert_eq!(app.games().len(), 1);
+        assert!(app.notice.contains("Removed Shell Quest!"));
+
+        // Store games are not edited, and custom games offer no install or update.
+        app.set_store_filter(Some(0));
+        app.key(KeyCode::Char('e'), KeyModifiers::NONE, 5);
+        assert!(app.form.is_none());
+        app.set_store_filter(Some(custom));
+        app.key(KeyCode::Char('i'), KeyModifiers::NONE, 5);
+        assert!(app.operation.is_none() && app.queue.len() == 4);
     }
 
     #[test]

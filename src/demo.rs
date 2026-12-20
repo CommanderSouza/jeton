@@ -12,7 +12,7 @@ pub struct Store {
     pub backend: &'static str,
 }
 
-pub const STORES: [Store; 4] = [
+pub const STORES: [Store; 5] = [
     Store {
         name: "Epic",
         glyph: "◆",
@@ -32,6 +32,11 @@ pub const STORES: [Store; 4] = [
         name: "itch.io",
         glyph: "✦",
         backend: "butler",
+    },
+    Store {
+        name: "Custom",
+        glyph: "✚",
+        backend: "Jeton",
     },
 ];
 
@@ -134,6 +139,18 @@ pub fn library() -> Vec<Game> {
             id: None,
         })
         .collect()
+}
+
+/// A custom game, kept in memory.
+pub fn custom() -> crate::custom::Library {
+    crate::custom::Library::memory(vec![crate::custom::Entry {
+        id: "lantern-keep".into(),
+        title: "Lantern Keep".into(),
+        executable: "/opt/games/Lantern Keep/LanternKeep.exe".into(),
+        arguments: "-windowed".into(),
+        folder: None,
+        image: None,
+    }])
 }
 
 /// A queue showing each download state, kept in memory.

@@ -69,6 +69,27 @@ for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all con
 executables.
 `JETON_PROTON` can set the fallback Proton (a full Proton directory path) when none is chosen in Jeton.
 
+## Custom games
+
+Games from no store, such as a private-server client unpacked into a folder, can join the
+library like Steam's non-Steam games or Heroic's sideloaded games. In **Library**, press `a` to
+add one: give a **Title** and the **Executable** (a full path; `~` is your home folder), and
+optionally **Arguments**, the working **Folder** (the executable's folder when empty) and an
+**Image** file (PNG, JPEG or WebP) shown as its cover. Jeton checks the paths before saving.
+
+A `.exe`, `.bat` or `.msi` file, or another Windows program, runs through umu-launcher with the
+Proton chosen for it, in its own prefix under
+`${XDG_STATE_HOME:-$HOME/.local/state}/jeton/custom/prefixes/<id>`. The id comes from the title
+when the game is added and never changes, and a new game never takes the id of a prefix still on
+disk. A Linux program, or a script that starts with `#!`, runs directly. Launch settings (`o`),
+the start-up progress and the log `logs/custom-<id>.log` work as for store games.
+
+Custom games appear under the **Custom** store chip (`s`). With a custom game selected, `e` edits
+it and `u` removes it from the library after asking; removing never deletes the game folder or its
+prefix. The list is kept in `${XDG_STATE_HOME:-$HOME/.local/state}/jeton/custom.json`, written
+whole to a temporary file and renamed over the old one. Entries Jeton cannot read are kept as
+they are; if the file itself is not valid JSON, Jeton shows why and changes nothing.
+
 ## Downloads
 
 Installs and updates wait in a queue in the **Downloads** tab (`2`) and download one at a time,
@@ -146,10 +167,11 @@ arguments, and native GOG games accept variables only.
 
 Use `1`–`3` or `Tab` to switch views, arrows or Page Up/Down to browse, `/` to filter by text,
 `v` to toggle **Installed** / **All games**, `s` (or the store chips above the list) to limit the library to one store (remembered between runs), and
-`Enter` to toggle details, `o` for a game's launch settings. The Downloads keys are listed under
+`Enter` to toggle details, `o` for a game's launch settings, `a` to add a custom game and, on a
+custom game, `e` to edit it and `u` to remove it. The Downloads keys are listed under
 [Downloads](#downloads). `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
 `q` quits. Click tabs, game rows, and the bottom action bar, or scroll over the library.
-Run `jeton --demo` for the fictional four-store library shown above; demo mode does not access
+Run `jeton --demo` for the fictional library, with one game from each store and a custom game, shown above; demo mode does not access
 the real store profile.
 
 The desktop entry opens Jeton in Kitty as `local.jeton.Games`. To build an Arch package from a
@@ -157,7 +179,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.9.0/ -o packaging/arch/jeton-0.9.0.tar.gz HEAD
+git archive --prefix=jeton-0.10.0/ -o packaging/arch/jeton-0.10.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 

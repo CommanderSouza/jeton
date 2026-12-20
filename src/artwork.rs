@@ -152,6 +152,14 @@ fn load(urls: &[String], cache: Option<&Path>) -> Option<DynamicImage> {
     if urls.first().is_some_and(|url| url == DEMO) {
         return decode(include_bytes!("../assets/demo-cover.png"));
     }
+    // A custom game's own image file, read in place.
+    if let Some(path) = urls.first().and_then(|url| url.strip_prefix("file:")) {
+        let mut bytes = Vec::new();
+        File::open(path)
+            .and_then(|file| file.take(MAX_BYTES as u64).read_to_end(&mut bytes))
+            .ok()?;
+        return decode(&bytes);
+    }
     let urls: Vec<_> = urls
         .iter()
         .filter(|url| permitted_url(url) || gog_product(url).is_some())

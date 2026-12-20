@@ -328,7 +328,7 @@ fn quote(word: &str) -> String {
 }
 
 /// Shell-like word splitting: whitespace, single and double quotes, backslash escapes.
-fn split(text: &str) -> Result<Vec<String>, &'static str> {
+pub fn split(text: &str) -> Result<Vec<String>, &'static str> {
     const OPEN: &str = "unterminated quote";
     let mut words = Vec::new();
     let mut word = String::new();

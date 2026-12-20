@@ -21,19 +21,27 @@ use crate::{
     luna::Luna,
 };
 
+use crate::custom::Custom;
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Service {
     Epic,
     Luna,
     Gog,
     Itch,
+    /// Games added by hand, from no store.
+    Custom,
 }
 
 impl Service {
+    /// The stores with accounts; custom games come after them.
     pub const ALL: [Self; 4] = [Self::Epic, Self::Luna, Self::Gog, Self::Itch];
 
     pub fn from_index(index: usize) -> Option<Self> {
-        Self::ALL.get(index).copied()
+        Self::ALL
+            .get(index)
+            .copied()
+            .or((index == Self::Custom as usize).then_some(Self::Custom))
     }
 
     pub fn label(self) -> &'static str {
@@ -42,6 +50,7 @@ impl Service {
             Self::Luna => "Amazon Luna",
             Self::Gog => "GOG",
             Self::Itch => "itch.io",
+            Self::Custom => "Custom",
         }
     }
 
@@ -52,6 +61,7 @@ impl Service {
             Self::Luna => "amazon",
             Self::Gog => "gog",
             Self::Itch => "itchio",
+            Self::Custom => crate::custom::STORE,
         }
     }
 }
@@ -62,6 +72,7 @@ pub struct Backends {
     luna: Luna,
     gog: Gog,
     itch: Itch,
+    custom: Custom,
 }
 
 impl Backends {
@@ -77,11 +88,16 @@ impl Backends {
             luna: Luna::new()?,
             gog: Gog::new()?,
             itch: Itch::new()?,
+            custom: Custom::new()?,
         })
     }
 
     pub fn luna(&self) -> &Luna {
         &self.luna
+    }
+
+    pub fn custom(&self) -> &Custom {
+        &self.custom
     }
 
     pub fn adoption_targets(&self) -> crate::heroic::Targets {
@@ -104,6 +120,7 @@ impl Backends {
             Service::Luna => self.luna.account(),
             Service::Gog => self.gog.account(),
             Service::Itch => self.itch.account(),
+            Service::Custom => Account::Unknown,
         }
     }
 
@@ -113,6 +130,7 @@ impl Backends {
             Service::Luna => self.luna.cached().map(|games| (games, false)),
             Service::Gog => self.gog.cached().map(|games| (games, false)),
             Service::Itch => self.itch.cached().map(|games| (games, false)),
+            Service::Custom => self.custom.open().map(|library| (library.games(), false)),
         }
     }
 
@@ -122,6 +140,7 @@ impl Backends {
             Service::Luna => self.luna.sync(),
             Service::Gog => self.gog.sync(),
             Service::Itch => self.itch.sync(),
+            Service::Custom => self.custom.open().map(|library| library.games()),
         }
     }
 
@@ -131,6 +150,10 @@ impl Backends {
             Service::Luna => self.luna.run(operation),
             Service::Gog => self.gog.run(operation),
             Service::Itch => self.itch.run(operation),
+            Service::Custom => match operation {
+                Operation::Play(id) => self.custom.play(id),
+                _ => Err(io::Error::other("Custom games only start from Jeton.")),
+            },
         }
     }
 
@@ -145,7 +168,7 @@ impl Backends {
         taken: &[PathBuf],
     ) -> io::Result<Option<PathBuf>> {
         let name = match service {
-            Service::Itch => return Ok(None),
+            Service::Itch | Service::Custom => return Ok(None),
             Service::Epic => self
                 .epic
                 .folder_name(id)
@@ -170,6 +193,8 @@ impl Backends {
         let id = item.id.as_str();
         let command = if item.service == Service::Itch {
             self.itch.transfer(id, item.update)
+        } else if item.service == Service::Custom {
+            return Err(io::Error::other("Custom games are not downloaded."));
         } else {
             // A new install goes to the folder chosen when it was queued; updates stay in place.
             let folder = match (item.update, item.folder.as_deref()) {
@@ -239,6 +264,7 @@ pub fn install_base(service: Service) -> io::Result<PathBuf> {
         Service::Luna => "Luna",
         Service::Gog => "GOG",
         Service::Itch => "itch",
+        Service::Custom => return Err(io::Error::other("Custom games are not downloaded.")),
     };
     crate::epic::absolute_env("HOME")
         .map(|home| home.join("Games/Jeton").join(store))
@@ -369,15 +395,17 @@ fn diagnose(line: &str) -> Option<&'static str> {
 
 /// Environment for running a Windows game through umu-launcher.
 pub fn proton_env(store: &str, id: &str, prefix: &Path) -> Vec<(&'static str, OsString)> {
+    // umu knows no store for custom games, and its database cannot name them.
+    let custom = store == crate::custom::STORE;
     let mut variables = vec![
-        ("STORE", store.into()),
+        ("STORE", if custom { "none" } else { store }.into()),
         ("WINEPREFIX", prefix.as_os_str().to_owned()),
         (
             "PROTONPATH",
             crate::launch::Settings::load().proton_for(store, id).into(),
         ),
     ];
-    if let Some(game) = crate::umu::game_id(store, id) {
+    if let Some(game) = (!custom).then(|| crate::umu::game_id(store, id)).flatten() {
         variables.push(("GAMEID", game.into()));
     }
     variables

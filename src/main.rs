@@ -3,6 +3,7 @@
 mod app;
 mod artwork;
 mod backends;
+mod custom;
 mod demo;
 mod downloads;
 mod epic;
