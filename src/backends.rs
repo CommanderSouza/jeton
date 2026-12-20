@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
-    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -98,20 +98,6 @@ impl Backends {
 
     pub fn custom(&self) -> &Custom {
         &self.custom
-    }
-
-    pub fn adoption_targets(&self) -> crate::heroic::Targets {
-        crate::heroic::Targets {
-            legendary: self.epic.root().join("legendary"),
-            nile: self.luna.root().join("nile"),
-            gog: self.gog.root().to_owned(),
-            prefixes: [
-                self.epic.root().join("prefixes"),
-                self.luna.root().join("prefixes"),
-                self.gog.root().join("prefixes"),
-                self.itch.root().join("prefixes"),
-            ],
-        }
     }
 
     pub fn account(&self, service: Service) -> Account {
@@ -552,26 +538,14 @@ pub fn confirm(message: &str) -> io::Result<bool> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
-pub fn heroic_helper(name: &str, variable: &str) -> OsString {
+/// A store helper: `variable` when set, the copy Jeton's package bundles, or one on `PATH`.
+pub fn helper(name: &str, variable: &str) -> OsString {
     if let Some(path) = env::var_os(variable) {
         return path;
     }
     let installed = PathBuf::from("/usr/lib/jeton").join(name);
     if installed.is_file() {
-        return installed.into_os_string();
-    }
-    let available = env::var_os("PATH").is_some_and(|path| {
-        env::split_paths(&path).any(|directory| {
-            directory.join(name).metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
-    });
-    let bundled =
-        PathBuf::from("/usr/lib/heroic-games-launcher/app.asar.unpacked/build/bin/x64/linux")
-            .join(name);
-    if !available && bundled.is_file() {
-        bundled.into_os_string()
+        installed.into_os_string()
     } else {
         name.into()
     }

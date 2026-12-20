@@ -12,7 +12,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
     artwork::permitted_url,
-    backends::{confirm, heroic_helper},
+    backends::{confirm, helper},
     epic::{
         Account, Game, Operation, Status, check_umu, plain_description, single_line, state_root,
         valid_id,
@@ -193,12 +193,8 @@ impl Luna {
         self.root.join("prefixes").join(id)
     }
 
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn command(&self) -> Command {
-        let mut command = Command::new(heroic_helper("nile", "JETON_NILE"));
+        let mut command = Command::new(helper("nile", "JETON_NILE"));
         command.env("NILE_CONFIG_PATH", &self.root);
         command
     }

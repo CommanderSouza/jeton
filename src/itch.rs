@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::{
     artwork::permitted_url,
-    backends::{confirm, heroic_helper},
+    backends::{confirm, helper},
     epic::{
         Account, Game, Operation, Status, check_umu, plain_description, single_line, state_root,
     },
@@ -187,10 +187,6 @@ impl Itch {
 
     pub(crate) fn prefix(&self, id: &str) -> PathBuf {
         self.root.join("prefixes").join(id)
-    }
-
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
     }
 
     /// Installs or updates one game, printing progress for the download worker.
@@ -725,7 +721,7 @@ struct Butler {
 impl Butler {
     fn start(database: &Path) -> io::Result<Self> {
         Self::spawn(
-            Command::new(heroic_helper("butler", "JETON_BUTLER"))
+            Command::new(helper("butler", "JETON_BUTLER"))
                 .args(["daemon", "--json", "--transport", "stdio", "--dbpath"])
                 .arg(database)
                 .arg("--destiny-pid")

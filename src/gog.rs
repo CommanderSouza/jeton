@@ -18,7 +18,7 @@ mod tests;
 
 use crate::{
     artwork::permitted_url,
-    backends::{confirm, curl, heroic_helper},
+    backends::{confirm, curl, helper},
     epic::{Account, Game, Operation, Status, absolute_env, check_umu, single_line, state_root},
 };
 
@@ -34,7 +34,8 @@ struct Owned {
     icon: Option<String>,
 }
 
-/// A GOG install outside Jeton's game folder, such as one taken over from Heroic.
+/// A GOG install outside Jeton's game folder, recorded by the Heroic import of Jeton 0.9 and
+/// earlier.
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Adopted {
     pub path: PathBuf,
@@ -421,10 +422,6 @@ impl Gog {
         self.root.join("prefixes").join(id)
     }
 
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn adopted(&self) -> HashMap<String, Adopted> {
         read_adopted(&self.root)
     }
@@ -458,7 +455,7 @@ impl Gog {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(heroic_helper("gogdl", "JETON_GOGDL"));
+        let mut command = Command::new(helper("gogdl", "JETON_GOGDL"));
         command
             .arg("--auth-config-path")
             .arg(self.auth_path())
@@ -484,12 +481,6 @@ fn save_adopted(root: &Path, adopted: &HashMap<String, Adopted>) -> io::Result<(
     serde_json::to_writer(&mut pending, adopted)?;
     pending.persist(root.join("adopted.json"))?;
     Ok(())
-}
-
-pub(crate) fn add_adopted(root: &Path, id: &str, install: Adopted) -> io::Result<()> {
-    let mut adopted = read_adopted(root);
-    adopted.entry(id.to_owned()).or_insert(install);
-    save_adopted(root, &adopted)
 }
 
 pub(crate) fn valid_product(id: &str) -> bool {

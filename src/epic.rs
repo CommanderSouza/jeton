@@ -259,10 +259,6 @@ impl Epic {
         self.root.join("prefixes").join(id)
     }
 
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Legendary installs into `folder` for a new install, and in place for an update.
     pub fn transfer(&self, id: &str, folder: Option<&Path>) -> io::Result<Command> {
         let mut command = self.command();
@@ -329,7 +325,7 @@ impl Epic {
     }
 
     fn command(&self) -> Command {
-        let binary = crate::backends::heroic_helper("legendary", "JETON_LEGENDARY");
+        let binary = crate::backends::helper("legendary", "JETON_LEGENDARY");
         let mut command = Command::new(binary);
         command.env("LEGENDARY_CONFIG_PATH", self.root.join("legendary"));
         command

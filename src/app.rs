@@ -58,7 +58,6 @@ pub enum Action {
     Quit,
     Login(Service),
     FocusStore(Service),
-    Heroic,
     Sync,
     Play,
     Install,
@@ -139,7 +138,6 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub operation: Option<(Service, Operation)>,
-    pub adopt_heroic: bool,
     pub notice: String,
     pub backends: Option<Backends>,
     pub accounts: [Account; Service::ALL.len()],
@@ -628,7 +626,6 @@ impl App {
             KeyCode::Char('i') if self.tab == Tab::Settings => {
                 self.apply(Action::Login(Service::Itch))
             }
-            KeyCode::Char('h') if self.tab == Tab::Settings => self.apply(Action::Heroic),
             KeyCode::Char('c') if self.tab == Tab::Settings => self.apply(Action::Proton),
             KeyCode::Char('d') if self.tab == Tab::Settings => self.apply(Action::Limit),
             KeyCode::Up if self.tab == Tab::Downloads && shift => self.apply(Action::MoveUp),
@@ -723,18 +720,6 @@ impl App {
                 self.operation = Some((service, Operation::Login));
             }
             Action::FocusStore(service) => self.focused_store = service as usize,
-            Action::Heroic
-                if self.tab == Tab::Settings
-                    && self.backends.is_some()
-                    && !self.busy()
-                    && !self.queue.iter().any(Item::active)
-                    && self.launch.is_none() =>
-            {
-                self.adopt_heroic = true;
-            }
-            Action::Heroic if self.tab == Tab::Settings && self.backends.is_some() => {
-                self.notice = "Import from Heroic when no game is running or downloading.".into();
-            }
             Action::Proton if self.tab == Tab::Settings => self.cycle_default_proton(),
             Action::Limit if self.tab == Tab::Settings => {
                 let limit = downloads::next_limit(self.settings.download_limit());

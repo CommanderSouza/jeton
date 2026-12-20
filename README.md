@@ -14,8 +14,8 @@ On a system with Ricardo's Disroot pacman repository configured:
 sudo pacman -Syu souzaricardo.apps.git.disroot.org/jeton
 ```
 
-The package includes Legendary, Nile, gogdl, and butler; no Heroic or additional store helper
-install is needed. It pulls `umu-launcher` as a normal pacman dependency.
+The package includes Legendary, Nile, gogdl, and butler; no additional store helper install is
+needed. It pulls `umu-launcher` as a normal pacman dependency.
 
 ## Epic Games
 
@@ -182,19 +182,6 @@ mkdir -p dist
 git archive --prefix=jeton-0.10.0/ -o packaging/arch/jeton-0.10.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
-
-## Moving from Heroic
-
-Jeton can take over games that Heroic Games Launcher installed, so they need no new download.
-Sign in to the same store accounts in Jeton and refresh with `F5` first, then press `h` in
-**Settings**. Jeton lists the Heroic installs it found in the native and Flatpak Heroic settings,
-explains any it leaves alone, and asks before changing anything.
-
-For each game, Jeton copies Heroic's Legendary, Nile, or gogdl install record and build manifest
-into its own store profile, and links the game's own Heroic Wine prefix so saves and settings
-carry over. Game folders and Heroic's own files stay as they are, and Heroic's shared prefix is
-never linked. GOG's Windows and native Linux installs move over; Epic and GOG macOS builds do not.
-Cloud saves are not synced.
 
 ## License
 

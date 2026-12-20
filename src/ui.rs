@@ -155,9 +155,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Service::Custom => "Sign in",
             };
             actions.insert(0, shortcut("l", label, Action::Login(service)));
-            if area.width >= 72 {
-                actions.insert(1, shortcut("h", "Heroic import", Action::Heroic));
-            }
             if area.width >= 90 {
                 actions.insert(1, shortcut("c", "Proton", Action::Proton));
             }
@@ -247,7 +244,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 Line::from("  Enter       Game details"),
                 Line::from("  Esc         Back / clear"),
                 if app.backends.is_some() {
-                    Line::from("  F5 sync / l sign in / h Heroic")
+                    Line::from("  F5 sync / l sign in")
                 } else {
                     Line::from("  ? / F1      Help")
                 },

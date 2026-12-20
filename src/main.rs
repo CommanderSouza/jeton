@@ -9,7 +9,6 @@ mod downloads;
 mod epic;
 mod gog;
 mod graphics;
-mod heroic;
 mod itch;
 mod launch;
 mod luna;
@@ -102,16 +101,6 @@ fn launch() -> io::Result<()> {
     let mut app = app::App::live(backends.clone(), downloads::Downloads::new()?);
     loop {
         ratatui::run(|terminal| draw(terminal, &mut app))?;
-        if std::mem::take(&mut app.adopt_heroic) {
-            if let Err(error) = heroic::run(&backends) {
-                eprintln!("{error}");
-            }
-            pause()?;
-            for service in backends::Service::ALL {
-                app.load_cached(service);
-            }
-            continue;
-        }
         let Some((service, operation)) = app.operation.take() else {
             return Ok(());
         };
@@ -148,7 +137,7 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> io::Resu
     let mut graphics = graphics::Graphics::new();
     let _mouse = MouseCapture;
     execute!(io::stdout(), EnableMouseCapture)?;
-    while !app.quit && app.operation.is_none() && !app.adopt_heroic {
+    while !app.quit && app.operation.is_none() {
         app.collect_jobs();
         let size = terminal.size()?;
         app.update_artwork(graphics.enabled(), size.width, size.height);
