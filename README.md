@@ -20,7 +20,7 @@ install is needed. It pulls `umu-launcher` as a normal pacman dependency.
 ## Epic Games
 
 Jeton keeps its own Legendary profile under `${XDG_STATE_HOME:-$HOME/.local/state}/jeton/epic/`.
-Installs go under `~/Games/Jeton/Epic`; each game has a separate Wine prefix.
+Installs go under `~/Games/Jeton/Epic/<Game>`; each game has a separate Wine prefix.
 
 ```sh
 mise exec -- cargo run --locked
@@ -29,9 +29,9 @@ mise exec -- cargo run --locked
 In **Settings** (`3`), select **Epic sign in** (`l`) and follow Legendary's browser login
 instructions in the terminal. The Epic card shows your account, saved sign-in on restart, and
 **Connected** after a successful refresh. Use `F5` to sync again.
-Select a game and press `i` to install or update, `p` to play, or `u` to uninstall. The
-**Downloads** tab (`2`) tracks the current transfer. It keeps running while you browse or
-after you close and reopen Jeton. Uninstall asks for confirmation and preserves the prefix.
+Select a game and press `i` to install or update, `p` to play, or `u` to uninstall. Uninstall
+asks for confirmation and preserves the prefix. Installs and updates go to the download queue
+described under [Downloads](#downloads).
 
 Game details show Epic's description, developer, release information, build, and installed size
 when available. Jeton fetches cover art on selection from Epic's CDNs, then reuses the original
@@ -48,26 +48,66 @@ Select a store card in **Settings** to sign in, or use `e` for Epic, `a` for Ama
 for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all connected stores appear in one library.
 
 - **Amazon Luna:** Nile handles browser sign-in, owned Amazon PC games, updates and launch
-  arguments. This does not include Luna cloud streaming. Downloads go to `~/Games/Jeton/Luna`.
+  arguments. This does not include Luna cloud streaming. Downloads go to `~/Games/Jeton/Luna/<Game>`.
 - **GOG:** Jeton signs in through the browser, checks that the bundled gogdl can read the new
   sign-in back, and reads the Galaxy library directly. If GOG later rejects the saved sign-in,
   the GOG card in **Settings** says **Sign in again**. The bundled
   `gogdl` manages Windows builds and launch. If you previously signed in through LGOGDownloader,
   sign in once more from Settings to set up the new profile.
-  GOG games go to `~/Games/Jeton/GOG/<product id>/<game folder>`, and gogdl keeps its build
-  manifests in Jeton's GOG state folder. Jeton 0.6 left them in `~/.config/heroic_gogdl`; the next
+  GOG games go to `~/Games/Jeton/GOG/<Game>`, and gogdl keeps its build manifests in Jeton's
+  GOG state folder. Jeton 0.6 left them in `~/.config/heroic_gogdl`; the next
   update copies a game's manifest over. Press `i` on an installed GOG game to apply the latest
   build; Jeton does not query each GOG title for updates during a library refresh.
 
 - **itch.io:** Create an API key on itch.io's API keys page, then paste it at Jeton's hidden
   prompt. The bundled butler keeps the key in its database in Jeton's itch.io state folder and
   lists the games you own; tools, assets, books, and browser-only games are left out. Downloads
-  go to `~/Games/Jeton/itch`, preferring a Linux build. Native Linux games start directly;
+  go to `~/Games/Jeton/itch/<game>`, preferring a Linux build. Native Linux games start directly;
   Windows builds run with umu-launcher. `F5` also checks installed itch.io games for updates.
 
 `JETON_LEGENDARY`, `JETON_NILE`, `JETON_GOGDL`, and `JETON_BUTLER` can point to compatible helper
 executables.
 `JETON_PROTON` can set the fallback Proton (a full Proton directory path) when none is chosen in Jeton.
+
+## Downloads
+
+Installs and updates wait in a queue in the **Downloads** tab (`2`) and download one at a time,
+as in Steam. Each one shows a progress bar with its percentage, the size downloaded of the
+total, the current speed, the time left and its state: queued, downloading, installing, paused,
+failed or done. Downloads run in a detached worker, so they keep going while you browse, play
+other games or refresh the library, and after you close Jeton; a download that was interrupted
+(for example by a restart) carries on when Jeton opens again.
+
+In **Downloads**, `↑` `↓` select a download, `p` (or Space) pauses or resumes it, `c` cancels it
+after asking, `Shift+↑` `Shift+↓` move it in the queue and `x` clears finished ones. Pausing
+stops the store helper; resuming starts it again, and it skips what it already downloaded:
+Legendary and gogdl keep a resume file, Nile checks the files already on disk, and butler goes
+on from its staging folder. Cancelling a new install deletes its partial game folder. Cancelling
+an update keeps the installed game files, and the update can start again later.
+
+Only actions on the same game wait for its download: a game that is downloading, or whose
+download is paused part way, cannot start, and a game cannot be updated or uninstalled while it
+runs or sits in the queue. Every other game stays playable.
+
+In **Settings**, `d` sets a download speed limit (no limit, or 512 KiB/s up to 100 MiB/s), like
+Steam's bandwidth limit, so online games stay responsive. It applies to the running download
+within a second. butler uses its own throttle. Legendary and gogdl have none, so Jeton loads a
+small Python module into them that holds back their socket reads at the limit; it is accurate
+to the second, with at most one second of data arriving at full speed. Nile is a frozen build
+that cannot load it, so Jeton freezes Nile while it runs ahead of the limit: its average speed
+holds, but it downloads in bursts.
+
+New installs go to `~/Games/Jeton/<Store>/<Game>`. When another game already uses that
+folder name, a number is added (`Celeste 2`). Jeton 0.8 put GOG games in
+`~/Games/Jeton/GOG/<product id>/<folder>` and Amazon games in `~/Games/Jeton/Luna/<product id>`;
+Jeton moves those to named folders when it starts, with a rename on the same file system, and
+only when the game is not downloading and no running program uses its folder. To see or run the
+move yourself:
+
+```sh
+jeton migrate-installs --dry-run
+jeton migrate-installs
+```
 
 ## Playing
 
@@ -106,7 +146,8 @@ arguments, and native GOG games accept variables only.
 
 Use `1`–`3` or `Tab` to switch views, arrows or Page Up/Down to browse, `/` to filter by text,
 `v` to toggle **Installed** / **All games**, `s` (or the store chips above the list) to limit the library to one store (remembered between runs), and
-`Enter` to toggle details, `o` for a game's launch settings. `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
+`Enter` to toggle details, `o` for a game's launch settings. The Downloads keys are listed under
+[Downloads](#downloads). `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
 `q` quits. Click tabs, game rows, and the bottom action bar, or scroll over the library.
 Run `jeton --demo` for the fictional four-store library shown above; demo mode does not access
 the real store profile.
@@ -116,7 +157,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.8.1/ -o packaging/arch/jeton-0.8.1.tar.gz HEAD
+git archive --prefix=jeton-0.9.0/ -o packaging/arch/jeton-0.9.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 
