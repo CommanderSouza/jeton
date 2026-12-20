@@ -472,6 +472,7 @@ version = "0.8.1"
 dependencies = [
  "html-escape",
  "image",
+ "libc",
  "ratatui",
  "ratatui-image",
  "rpassword",

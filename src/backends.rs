@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -78,6 +79,10 @@ impl Backends {
         })
     }
 
+    pub fn luna(&self) -> &Luna {
+        &self.luna
+    }
+
     pub fn adoption_targets(&self) -> crate::heroic::Targets {
         crate::heroic::Targets {
             legendary: self.epic.root().join("legendary"),
@@ -128,23 +133,66 @@ impl Backends {
         }
     }
 
-    pub fn transfer(
+    /// Where a new install of a game goes: `~/Games/Jeton/<Store>/<Game>`, with a number
+    /// added when another game already has that folder. butler picks itch.io folders itself,
+    /// the same way.
+    pub fn destination(
         &self,
         service: Service,
         id: &str,
-        update: bool,
-        progress: impl FnMut(u8),
+        title: &str,
+        taken: &[PathBuf],
+    ) -> io::Result<Option<PathBuf>> {
+        let name = match service {
+            Service::Itch => return Ok(None),
+            Service::Epic => self
+                .epic
+                .folder_name(id)
+                .unwrap_or_else(|| crate::downloads::folder_name(title, id)),
+            Service::Luna | Service::Gog => crate::downloads::folder_name(title, id),
+        };
+        Ok(Some(crate::downloads::unique_folder(
+            &install_base(service)?,
+            &name,
+            taken,
+        )))
+    }
+
+    /// Runs one queued install or update, passing each output line to `line`. The helper is
+    /// interrupted when `stop` returns true; all of them resume from their partial files.
+    pub fn transfer(
+        &self,
+        item: &crate::downloads::Item,
+        line: impl FnMut(&str),
+        stop: impl FnMut() -> bool,
     ) -> io::Result<()> {
-        let command = match service {
-            Service::Epic => self.epic.transfer(id, update),
-            Service::Luna => self.luna.transfer(id, update),
-            Service::Gog => self.gog.transfer(id, update),
-            Service::Itch => self.itch.transfer(id, update),
+        let id = item.id.as_str();
+        let command = if item.service == Service::Itch {
+            self.itch.transfer(id, item.update)
+        } else {
+            // A new install goes to the folder chosen when it was queued; updates stay in place.
+            let folder = match (item.update, item.folder.as_deref()) {
+                (true, _) => None,
+                (false, Some(folder)) => Some(folder),
+                (false, None) => {
+                    return Err(io::Error::other(
+                        "Cancel this download and install the game again.",
+                    ));
+                }
+            };
+            if let Some(parent) = folder.and_then(Path::parent) {
+                fs::create_dir_all(parent)?;
+            }
+            match item.service {
+                Service::Epic => self.epic.transfer(id, folder),
+                Service::Luna => self.luna.transfer(id, folder),
+                _ => self.gog.transfer(id, folder),
+            }
         }?;
-        if let Some(error) = observed(command, progress)? {
+        if let Some(error) = observed(command, line, stop)? {
             return Err(io::Error::other(error));
         }
-        let (games, _) = self.cached(service)?;
+        let (games, _) = self.cached(item.service)?;
         if games.into_iter().any(|game| {
             game.id.as_deref() == Some(id) && game.status != crate::epic::Status::Available
         }) {
@@ -155,9 +203,51 @@ impl Backends {
             ))
         }
     }
+
+    /// Removes what a cancelled download left behind. An update keeps the game's own files, and
+    /// nothing is removed for a game the store reports as installed.
+    pub fn discard(&self, item: &crate::downloads::Item) -> io::Result<()> {
+        if item.service == Service::Itch {
+            return self.itch.discard(&item.id, item.update);
+        }
+        let installed = self.cached(item.service)?.0.into_iter().any(|game| {
+            game.id.as_deref() == Some(item.id.as_str())
+                && game.status != crate::epic::Status::Available
+        });
+        if item.update || installed {
+            return Ok(());
+        }
+        if item.service == Service::Epic {
+            self.epic.discard_resume(&item.id)?;
+        }
+        match &item.folder {
+            Some(folder) => crate::downloads::remove_partial(&install_base(item.service)?, folder),
+            None => Ok(()),
+        }
+    }
 }
 
-pub fn observed(mut command: Command, mut progress: impl FnMut(u8)) -> io::Result<Option<String>> {
+/// `~/Games/Jeton/<Store>`, where each store's new installs go.
+pub fn install_base(service: Service) -> io::Result<PathBuf> {
+    let store = match service {
+        Service::Epic => "Epic",
+        Service::Luna => "Luna",
+        Service::Gog => "GOG",
+        Service::Itch => "itch",
+    };
+    crate::epic::absolute_env("HOME")
+        .map(|home| home.join("Games/Jeton").join(store))
+        .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))
+}
+
+/// Runs a store helper, passing its output lines to `line` and diagnosing failures. When
+/// `stop` asks for it, the helper's process group gets SIGINT, which every helper treats as a
+/// pause, then SIGTERM and SIGKILL if it lingers.
+pub fn observed(
+    mut command: Command,
+    mut line: impl FnMut(&str),
+    mut stop: impl FnMut() -> bool,
+) -> io::Result<Option<String>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -174,7 +264,7 @@ pub fn observed(mut command: Command, mut progress: impl FnMut(u8)) -> io::Resul
                 error
             }
         })?;
-    let (send, receive) = mpsc::sync_channel(32);
+    let (send, receive) = mpsc::sync_channel(256);
     if let Some(out) = child.stdout.take() {
         observe_output(out, send.clone());
     }
@@ -182,15 +272,32 @@ pub fn observed(mut command: Command, mut progress: impl FnMut(u8)) -> io::Resul
         observe_output(out, send.clone());
     }
     drop(send);
+    let group = -(child.id() as i32);
+    let mut stopped: Option<Instant> = None;
     let mut reason = None;
-    for event in receive {
-        match event {
-            ProcessEvent::Progress(percent) => progress(percent),
-            ProcessEvent::Error(error) => reason = Some(error),
+    loop {
+        match receive.recv_timeout(Duration::from_millis(250)) {
+            Ok(ProcessEvent::Line(text)) => line(&text),
+            Ok(ProcessEvent::Error(error)) => reason = Some(error),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        let signal = match stopped {
+            None if stop() => {
+                stopped = Some(Instant::now());
+                libc::SIGINT
+            }
+            Some(since) if since.elapsed() >= Duration::from_secs(30) => libc::SIGKILL,
+            Some(since) if since.elapsed() >= Duration::from_secs(10) => libc::SIGTERM,
+            _ => continue,
+        };
+        // SAFETY: kill only sends a signal to the helper's own process group.
+        unsafe { libc::kill(group, signal) };
     }
     if child.wait()?.success() {
         Ok(None)
+    } else if stopped.is_some() {
+        Ok(Some("Stopped.".into()))
     } else {
         Ok(Some(reason.unwrap_or_else(|| {
             "The game or store helper exited with an error.".into()
@@ -199,7 +306,7 @@ pub fn observed(mut command: Command, mut progress: impl FnMut(u8)) -> io::Resul
 }
 
 enum ProcessEvent {
-    Progress(u8),
+    Line(String),
     Error(String),
 }
 
@@ -208,13 +315,7 @@ fn observe_output(input: impl io::Read + Send + 'static, send: mpsc::SyncSender<
         for line in BufReader::new(input).split(b'\n').map_while(Result::ok) {
             let text = String::from_utf8_lossy(&line);
             for line in text.split('\r') {
-                if let Some(value) = line
-                    .split(|ch: char| !(ch.is_ascii_digit() || matches!(ch, '.' | '%')))
-                    .find_map(|word| word.strip_suffix('%')?.parse::<f32>().ok())
-                    .filter(|value| (0.0..=100.0).contains(value))
-                {
-                    let _ = send.send(ProcessEvent::Progress(value as u8));
-                }
+                let _ = send.send(ProcessEvent::Line(line.to_owned()));
                 // Jeton's own helper commands report their failure this way.
                 let own = line.strip_prefix("jeton: ").map(single_line);
                 if let Some(message) = own.or_else(|| diagnose(line).map(str::to_owned)) {

@@ -272,11 +272,12 @@ impl Gog {
                 let install = find_install(&root, &adopted, id).ok_or_else(|| {
                     io::Error::other("No GOG installation of this game was found.")
                 })?;
-                // Jeton's own installs keep gogdl's game folder inside a per-product folder.
-                let folder = if install.adopted {
-                    install.folder
+                // Jeton 0.8 kept gogdl's game folder inside a per-product folder.
+                let legacy = root.join(id);
+                let folder = if !install.adopted && install.folder.starts_with(&legacy) {
+                    legacy
                 } else {
-                    root.join(id)
+                    install.folder
                 };
                 reject_link(&folder)?;
                 if confirm(&format!("Delete the game files in {}?", folder.display()))? {
@@ -321,43 +322,44 @@ impl Gog {
         }
     }
 
-    pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
+    /// gogdl installs into `folder` for a new install, and into the game's folder for an update.
+    pub fn transfer(&self, id: &str, folder: Option<&Path>) -> io::Result<Command> {
         if !valid_product(id) || !self.auth_path().is_file() {
             return Err(io::Error::other("Sign in to GOG from Settings first."));
         }
-        let root = install_root()?;
         let mut command = self.command();
-        if update {
-            // `update` writes into the exact game folder, unlike `download`.
-            let install = find_install(&root, &self.adopted(), id)
-                .ok_or_else(|| io::Error::other("Install this GOG game before updating it."))?;
-            self.migrate_manifest(id)?;
-            command
-                .args(["update", id, "--platform", install.platform.name()])
-                .args(
-                    install
-                        .language
-                        .iter()
-                        .flat_map(|language| ["--lang", language]),
-                )
-                .arg("--skip-dlcs")
-                .arg("--path")
-                .arg(install.folder);
-        } else {
-            // `download` appends GOG's install directory name to this per-product folder.
-            let folder = root.join(id);
-            reject_link(&folder)?;
-            fs::create_dir_all(&folder)?;
-            command
-                .args([
-                    "download",
-                    id,
-                    "--platform",
-                    "windows",
-                    "--skip-dlcs",
-                    "--path",
-                ])
-                .arg(folder);
+        match folder {
+            None => {
+                let install = find_install(&install_root()?, &self.adopted(), id)
+                    .ok_or_else(|| io::Error::other("Install this GOG game before updating it."))?;
+                self.migrate_manifest(id)?;
+                command
+                    .args(["update", id, "--platform", install.platform.name()])
+                    .args(
+                        install
+                            .language
+                            .iter()
+                            .flat_map(|language| ["--lang", language]),
+                    )
+                    .arg("--skip-dlcs")
+                    .arg("--path")
+                    .arg(install.folder);
+            }
+            Some(folder) => {
+                reject_link(folder)?;
+                // `update` writes into the exact folder, where `download` would add GOG's own
+                // folder name to it.
+                command
+                    .args([
+                        "update",
+                        id,
+                        "--platform",
+                        "windows",
+                        "--skip-dlcs",
+                        "--path",
+                    ])
+                    .arg(folder);
+            }
         }
         Ok(command)
     }
@@ -495,9 +497,7 @@ pub(crate) fn valid_product(id: &str) -> bool {
 }
 
 fn install_root() -> io::Result<PathBuf> {
-    absolute_env("HOME")
-        .map(|home| home.join("Games/Jeton/GOG"))
-        .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))
+    crate::backends::install_base(crate::backends::Service::Gog)
 }
 
 fn reject_link(path: &Path) -> io::Result<()> {
@@ -554,14 +554,27 @@ fn find_install(root: &Path, adopted: &HashMap<String, Adopted>, id: &str) -> Op
     if let Some(install) = found(base.clone()) {
         return Some(install);
     }
-    // gogdl `download` places the game in a subfolder named after GOG's install directory.
-    let mut candidates = fs::read_dir(&base)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|entry| found(entry.path()));
-    let install = candidates.next()?;
-    candidates.next().is_none().then_some(install)
+    let subfolders = |folder: &Path| {
+        fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir())
+                    .then(|| entry.path())
+            })
+    };
+    // Jeton 0.8 used `<root>/<product id>/<GOG's folder name>`.
+    let mut candidates = subfolders(&base).filter_map(found);
+    if let Some(install) = candidates.next() {
+        return candidates.next().is_none().then_some(install);
+    }
+    // Newer installs use `<root>/<game folder>`, named after the game.
+    subfolders(root)
+        .filter(|folder| folder.join(format!("goggame-{id}.info")).is_file())
+        .find_map(found)
 }
 
 fn adopted_install(entry: &Adopted, id: &str) -> Option<Install> {

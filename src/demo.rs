@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use crate::epic::{Game, Status};
+use crate::{
+    backends::Service,
+    downloads::{Item, Progress, State},
+    epic::{Game, Status},
+};
 
 pub struct Store {
     pub name: &'static str,
@@ -130,4 +134,78 @@ pub fn library() -> Vec<Game> {
             id: None,
         })
         .collect()
+}
+
+/// A queue showing each download state, kept in memory.
+pub fn downloads() -> Vec<Item> {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let item = |key,
+                service,
+                title: &str,
+                update,
+                state,
+                percent: Option<f32>,
+                total: u64,
+                speed: Option<u64>| Item {
+        key,
+        service,
+        id: format!("demo-{key}"),
+        title: title.into(),
+        update,
+        folder: None,
+        state,
+        progress: Progress {
+            percent,
+            done: percent.map(|percent| (f64::from(percent) / 100.0 * total as f64) as u64),
+            total: Some(total),
+            speed,
+            eta: None,
+            installing: false,
+        },
+        request: None,
+        started: percent.is_some(),
+        external: false,
+    };
+    vec![
+        item(
+            1,
+            Service::Gog,
+            "Cinder Atlas",
+            false,
+            State::Downloading,
+            Some(42.5),
+            23 * GIB,
+            Some(18 * 1024 * 1024),
+        ),
+        item(
+            2,
+            Service::Luna,
+            "Drift Signal",
+            true,
+            State::Queued,
+            None,
+            2 * GIB,
+            None,
+        ),
+        item(
+            3,
+            Service::Epic,
+            "Floodlight",
+            false,
+            State::Paused,
+            Some(12.0),
+            7 * GIB,
+            None,
+        ),
+        item(
+            4,
+            Service::Itch,
+            "Bellweather",
+            false,
+            State::Done,
+            Some(100.0),
+            GIB / 2,
+            None,
+        ),
+    ]
 }

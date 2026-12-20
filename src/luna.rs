@@ -14,8 +14,8 @@ use crate::{
     artwork::permitted_url,
     backends::{confirm, heroic_helper},
     epic::{
-        Account, Game, Operation, Status, absolute_env, check_umu, plain_description, single_line,
-        state_root, valid_id,
+        Account, Game, Operation, Status, check_umu, plain_description, single_line, state_root,
+        valid_id,
     },
 };
 
@@ -179,14 +179,13 @@ impl Luna {
         }
     }
 
-    pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
-        let folder = absolute_env("HOME")
-            .map(|home| home.join("Games/Jeton/Luna").join(id))
-            .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))?;
+    /// Nile installs into `folder` for a new install, and into its recorded folder for an update.
+    pub fn transfer(&self, id: &str, folder: Option<&Path>) -> io::Result<Command> {
         let mut command = self.command();
-        command
-            .args([if update { "update" } else { "install" }, id, "--path"])
-            .arg(folder);
+        match folder {
+            Some(folder) => command.args(["install", id, "--path"]).arg(folder),
+            None => command.args(["update", id]),
+        };
         Ok(command)
     }
 
@@ -218,6 +217,30 @@ impl Luna {
             ));
         }
         parse(&output.stdout)
+    }
+
+    /// Installed games and their folders, as Nile records them.
+    pub fn installs(&self) -> io::Result<Vec<(String, PathBuf)>> {
+        let installed: Vec<Installed> = self.read("nile/installed.json")?;
+        Ok(installed
+            .into_iter()
+            .map(|game| (game.id, game.path))
+            .collect())
+    }
+
+    /// Records a moved game folder in Nile's install list, keeping every other field.
+    pub fn record_move(&self, id: &str, folder: &Path) -> io::Result<()> {
+        let path = self.root.join("nile/installed.json");
+        let mut installed: Vec<serde_json::Value> = parse(&fs::read(&path)?)?;
+        for game in &mut installed {
+            if game["id"] == id {
+                game["path"] = folder.to_string_lossy().into();
+            }
+        }
+        let mut pending = tempfile::NamedTempFile::new_in(self.root.join("nile"))?;
+        serde_json::to_writer(&mut pending, &installed)?;
+        pending.persist(path)?;
+        Ok(())
     }
 
     fn read<T: DeserializeOwned + Default>(&self, name: &str) -> io::Result<T> {

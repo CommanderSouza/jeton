@@ -182,3 +182,24 @@ read request"#,
         .unwrap_err();
     assert_eq!(error.to_string(), "itch.io: Could not find profile 12");
 }
+
+#[test]
+fn butler_progress_is_printed_like_the_other_helpers() {
+    let params = json!({ "progress": 0.25, "eta": 3725.0, "bps": 2097152.0 });
+    let line = progress_line(&params, Some(4000)).unwrap();
+    assert_eq!(
+        line,
+        "= Progress: 25.00 1000/4000, ETA: 01:02:05\n + Download\t- 2.00 MiB/s"
+    );
+    let mut progress = crate::downloads::Progress::default();
+    for line in line.lines() {
+        progress.read(line);
+    }
+    assert_eq!((progress.done, progress.total), (Some(1000), Some(4000)));
+    assert_eq!(progress.speed, Some(2097152));
+    assert_eq!(progress.eta(), Some(3725));
+    assert_eq!(
+        progress_line(&json!({ "progress": 0.5 }), None).unwrap(),
+        "= Progress: 50.00%, ETA: 00:00:00"
+    );
+}

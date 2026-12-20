@@ -263,20 +263,49 @@ impl Epic {
         &self.root
     }
 
-    pub fn transfer(&self, id: &str, update: bool) -> io::Result<Command> {
+    /// Legendary installs into `folder` for a new install, and in place for an update.
+    pub fn transfer(&self, id: &str, folder: Option<&Path>) -> io::Result<Command> {
         let mut command = self.command();
         command.args(["-y", "install", "--skip-dlcs", "--skip-sdl"]);
-        if update {
-            command.arg("--update-only");
-        } else {
-            let base = absolute_env("HOME")
-                .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))?;
-            command
-                .args(["--platform", "Windows", "--base-path"])
-                .arg(base.join("Games/Jeton/Epic"));
+        match folder.and_then(|folder| Some((folder.parent()?, folder.file_name()?))) {
+            Some((base, name)) => {
+                command
+                    .args(["--platform", "Windows", "--base-path"])
+                    .arg(base)
+                    .arg("--game-folder")
+                    .arg(name);
+            }
+            None => {
+                command.arg("--update-only");
+            }
         }
         command.args(["--", id]);
         Ok(command)
+    }
+
+    /// The folder name Epic suggests for a game, from Legendary's saved metadata.
+    pub fn folder_name(&self, id: &str) -> Option<String> {
+        if !valid_id(id) {
+            return None;
+        }
+        let path = self
+            .root
+            .join("legendary/metadata")
+            .join(format!("{id}.json"));
+        let game: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let name = game["metadata"]["customAttributes"]["FolderName"]["value"].as_str()?;
+        Some(crate::downloads::folder_name(name, id))
+    }
+
+    /// Forgets Legendary's resume record of a cancelled new install.
+    pub fn discard_resume(&self, id: &str) -> io::Result<()> {
+        if !valid_id(id) {
+            return Ok(());
+        }
+        match fs::remove_file(self.root.join("legendary/tmp").join(format!("{id}.resume"))) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn installed(&self) -> io::Result<Vec<Installed>> {

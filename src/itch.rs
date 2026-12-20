@@ -19,8 +19,7 @@ use crate::{
     artwork::permitted_url,
     backends::{confirm, heroic_helper},
     epic::{
-        Account, Game, Operation, Status, absolute_env, check_umu, plain_description, single_line,
-        state_root,
+        Account, Game, Operation, Status, check_umu, plain_description, single_line, state_root,
     },
 };
 
@@ -52,6 +51,15 @@ struct Owned {
     cover: Option<String>,
     #[serde(default)]
     linux: bool,
+}
+
+/// A download butler has queued, kept so it can resume after a pause.
+#[derive(Clone, Deserialize, Serialize)]
+struct Pending {
+    id: String,
+    staging: PathBuf,
+    folder: Option<PathBuf>,
+    update: bool,
 }
 
 struct Cave {
@@ -192,74 +200,131 @@ impl Itch {
             .profile()
             .ok_or_else(|| io::Error::other("Sign in to itch.io from Settings first."))?;
         let mut butler = self.butler()?;
-        let queued = if update {
-            let cave = caves(&mut butler)?
-                .remove(&game)
-                .ok_or_else(|| io::Error::other("Install this itch.io game before updating it."))?;
-            let result = butler.call("CheckUpdate", json!({ "caveIds": [cave.id] }))?;
-            let Some(choice) = best_choice(&result) else {
-                self.clear_update(game)?;
-                println!("This itch.io game is up to date.");
-                return Ok(());
-            };
-            let mut params = json!({
-                "caveId": cave.id,
-                "reason": "update",
-                "upload": choice["upload"],
-                "profileId": profile.id,
-            });
-            if !choice["build"].is_null() {
-                params["build"] = choice["build"].clone();
+        // A paused or interrupted download carries on from butler's staging folder.
+        let mut pending: HashMap<i64, Pending> = self.read("pending.json")?;
+        let resumable = pending
+            .get(&game)
+            .filter(|job| {
+                job.update == update && job.staging.join("operate-context.json").is_file()
+            })
+            .cloned();
+        let job = match resumable {
+            Some(job) => job,
+            None => {
+                let queued = if update {
+                    let cave = caves(&mut butler)?.remove(&game).ok_or_else(|| {
+                        io::Error::other("Install this itch.io game before updating it.")
+                    })?;
+                    let result = butler.call("CheckUpdate", json!({ "caveIds": [cave.id] }))?;
+                    let Some(choice) = best_choice(&result) else {
+                        self.clear_update(game)?;
+                        println!("This itch.io game is up to date.");
+                        return Ok(());
+                    };
+                    let mut params = json!({
+                        "caveId": cave.id,
+                        "reason": "update",
+                        "upload": choice["upload"],
+                        "profileId": profile.id,
+                    });
+                    if !choice["build"].is_null() {
+                        params["build"] = choice["build"].clone();
+                    }
+                    butler.call("Install.Queue", params)?
+                } else {
+                    let folder = install_root()?;
+                    fs::DirBuilder::new().recursive(true).create(&folder)?;
+                    butler.call(
+                        "Install.Locations.Add",
+                        json!({ "id": LOCATION, "path": folder }),
+                    )?;
+                    let details =
+                        butler.call("Fetch.Game", json!({ "gameId": game, "fresh": true }))?;
+                    let uploads = butler.call(
+                        "Fetch.GameUploads",
+                        json!({ "gameId": game, "compatible": false, "fresh": true }),
+                    )?;
+                    let upload = pick_upload(&uploads).ok_or_else(|| {
+                        io::Error::other("This itch.io game has no Linux or Windows download.")
+                    })?;
+                    butler.call(
+                        "Install.Queue",
+                        json!({
+                            "game": details["game"],
+                            "upload": upload,
+                            "installLocationId": LOCATION,
+                            "reason": "install",
+                            "profileId": profile.id,
+                        }),
+                    )?
+                };
+                let (Some(id), Some(staging)) =
+                    (queued["id"].as_str(), queued["stagingFolder"].as_str())
+                else {
+                    return Err(io::Error::other("butler did not queue the download."));
+                };
+                let job = Pending {
+                    id: id.to_owned(),
+                    staging: staging.into(),
+                    folder: queued["installFolder"].as_str().map(PathBuf::from),
+                    update,
+                };
+                pending.insert(game, job.clone());
+                self.write("pending.json", &pending)?;
+                job
             }
-            butler.call("Install.Queue", params)?
-        } else {
-            let folder = install_root()?;
-            fs::DirBuilder::new().recursive(true).create(&folder)?;
-            butler.call(
-                "Install.Locations.Add",
-                json!({ "id": LOCATION, "path": folder }),
-            )?;
-            let details = butler.call("Fetch.Game", json!({ "gameId": game, "fresh": true }))?;
-            let uploads = butler.call(
-                "Fetch.GameUploads",
-                json!({ "gameId": game, "compatible": false, "fresh": true }),
-            )?;
-            let upload = pick_upload(&uploads).ok_or_else(|| {
-                io::Error::other("This itch.io game has no Linux or Windows download.")
-            })?;
-            butler.call(
-                "Install.Queue",
-                json!({
-                    "game": details["game"],
-                    "upload": upload,
-                    "installLocationId": LOCATION,
-                    "reason": "install",
-                    "profileId": profile.id,
-                }),
-            )?
         };
-        let (Some(job), Some(staging)) = (queued["id"].as_str(), queued["stagingFolder"].as_str())
-        else {
-            return Err(io::Error::other("butler did not queue the download."));
-        };
+        let mut total = None;
         let mut last = None;
         butler.call_with(
             "Install.Perform",
-            json!({ "id": job, "stagingFolder": staging }),
-            |method, params| {
-                if method == "Progress"
-                    && let Some(progress) = params["progress"].as_f64()
-                {
-                    let percent = (progress.clamp(0.0, 1.0) * 100.0) as u8;
-                    if last != Some(percent) {
-                        last = Some(percent);
-                        println!("{percent}%");
+            json!({ "id": job.id, "stagingFolder": job.staging }),
+            |method, params| match method {
+                "TaskStarted" => {
+                    total = params["totalSize"].as_u64().filter(|size| *size > 0);
+                    if params["type"] == "install" {
+                        println!("= Installing");
                     }
                 }
+                "Progress" => {
+                    if let Some(line) = progress_line(params, total)
+                        && last.as_ref() != Some(&line)
+                    {
+                        println!("{line}");
+                        last = Some(line);
+                    }
+                }
+                _ => {}
             },
         )?;
+        pending.remove(&game);
+        self.write("pending.json", &pending)?;
         // The installed build is the newest, so an earlier update mark no longer applies.
         self.clear_update(game)
+    }
+
+    /// Removes a cancelled download's staging folder, and a new install's partial game folder.
+    pub fn discard(&self, id: &str, update: bool) -> io::Result<()> {
+        let game = game_id(id)?;
+        let mut pending: HashMap<i64, Pending> = self.read("pending.json")?;
+        let Some(job) = pending.remove(&game) else {
+            return Ok(());
+        };
+        let root = install_root()?;
+        let inside = |folder: &Path| {
+            folder.is_absolute()
+                && folder.starts_with(&root)
+                && folder != root
+                && !folder.is_symlink()
+                && folder.is_dir()
+        };
+        if inside(&job.staging) {
+            fs::remove_dir_all(&job.staging)?;
+        }
+        if !update && let Some(folder) = job.folder.filter(|folder| inside(folder)) {
+            fs::remove_dir_all(folder)?;
+        }
+        self.write("pending.json", &pending)
     }
 
     fn clear_update(&self, game: i64) -> io::Result<()> {
@@ -367,9 +432,29 @@ impl Itch {
 }
 
 fn install_root() -> io::Result<PathBuf> {
-    absolute_env("HOME")
-        .map(|home| home.join("Games/Jeton/itch"))
-        .ok_or_else(|| io::Error::other("Set HOME to an absolute path"))
+    crate::backends::install_base(crate::backends::Service::Itch)
+}
+
+/// butler's progress in the form the other helpers print, for the download worker.
+fn progress_line(params: &Value, total: Option<u64>) -> Option<String> {
+    let fraction = params["progress"].as_f64()?.clamp(0.0, 1.0);
+    let percent = fraction * 100.0;
+    let eta = params["eta"].as_f64().unwrap_or(0.0).max(0.0) as u64;
+    let eta = format!("{:02}:{:02}:{:02}", eta / 3600, eta / 60 % 60, eta % 60);
+    let mut line = match total {
+        Some(total) => {
+            let done = (fraction * total as f64) as u64;
+            format!("= Progress: {percent:.2} {done}/{total}, ETA: {eta}")
+        }
+        None => format!("= Progress: {percent:.2}%, ETA: {eta}"),
+    };
+    if let Some(speed) = params["bps"].as_f64() {
+        line.push_str(&format!(
+            "\n + Download\t- {:.2} MiB/s",
+            speed / 1024.0 / 1024.0
+        ));
+    }
+    Some(line)
 }
 
 fn game_id(id: &str) -> io::Result<i64> {

@@ -14,7 +14,7 @@ use crate::{
     app::{Action, App, Properties, Tab},
     backends::Service,
     demo::STORES,
-    downloads::TransferState,
+    downloads::{self, Item, State},
     epic::{Game, Status},
     graphics::{Graphics, Slot},
     launch,
@@ -85,7 +85,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
 
     match app.tab {
         Tab::Library => library(frame, content, app, targets, graphics),
-        Tab::Downloads => downloads(frame, content, app),
+        Tab::Downloads => downloads(frame, content, app, targets),
         Tab::Settings => stores::draw(frame, content, app, targets, graphics),
     }
 
@@ -119,6 +119,29 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
         if area.width >= 46 {
             actions.insert(1, shortcut("Enter", "Details", Action::Details));
         }
+    }
+    if app.tab == Tab::Downloads
+        && let Some(item) = app.queue.get(app.download_selected)
+    {
+        let mut controls = Vec::new();
+        match item.state {
+            State::Paused | State::Failed(_) => {
+                controls.push(shortcut("p", "Resume", Action::PauseResume))
+            }
+            State::Done => {}
+            _ => controls.push(shortcut("p", "Pause", Action::PauseResume)),
+        }
+        if item.pending() {
+            controls.push(shortcut("c", "Cancel", Action::Cancel));
+        }
+        if area.width >= 80 && app.queue.len() > 1 {
+            controls.push(shortcut("⇧↑", "Up", Action::MoveUp));
+            controls.push(shortcut("⇧↓", "Down", Action::MoveDown));
+        }
+        if area.width >= 64 && app.queue.iter().any(|item| !item.pending()) {
+            controls.push(shortcut("x", "Clear done", Action::ClearFinished));
+        }
+        actions.splice(0..0, controls);
     }
     if app.backends.is_some() {
         if app.tab == Tab::Settings
@@ -170,7 +193,14 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
     }
     buttons(frame, footer, actions, targets);
 
-    if let Some(properties) = &app.properties {
+    if let Some(item) = app
+        .confirm_cancel
+        .and_then(|key| app.queue.iter().find(|item| item.key == key))
+    {
+        targets.areas.clear();
+        targets.list = Rect::default();
+        confirm_cancel(frame, area, item, targets);
+    } else if let Some(properties) = &app.properties {
         targets.areas.clear();
         targets.list = Rect::default();
         self::properties(frame, area, app, properties, targets);
@@ -178,7 +208,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
         targets.areas.clear();
         targets.list = Rect::default();
         let width = area.width.saturating_sub(2).min(44);
-        let height = area.height.min(12);
+        let height = area.height.min(13);
         let overlay = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -207,6 +237,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                     Line::from("  q           Quit")
                 },
                 Line::from("  o launch options / c Proton"),
+                Line::from("  Downloads: p pause  c cancel"),
             ],
         );
         buttons(
@@ -298,35 +329,193 @@ fn properties(
     );
 }
 
-fn downloads(frame: &mut Frame, area: Rect, app: &App) {
-    let mut lines = vec![Line::from("")];
-    if let Some(transfer) = &app.transfer {
-        lines.push(Line::from(format!("  {}", transfer.title)).bold());
-        let action = if transfer.update { "Update" } else { "Install" };
-        lines.push(Line::from(format!("  {} · {action}", transfer.service.label())).fg(QUIET));
-        lines.push(Line::from(""));
-        match &transfer.state {
-            TransferState::Running => {
-                let status = transfer.percent.map_or_else(
-                    || "⇅ Downloading…".to_owned(),
-                    |percent| format!("⇅ Downloading · {percent}%"),
-                );
-                lines.push(Line::from(format!("  {status}")).fg(ACCENT));
-                lines.push(Line::from("  You can keep browsing or close Jeton.").fg(QUIET));
-            }
-            TransferState::Complete => {
-                lines.push(Line::from("  ● Installation complete").fg(Color::Green))
-            }
-            TransferState::Failed(message) => {
-                lines.push(Line::from("  ○ Download failed").fg(Color::Red));
-                lines.push(Line::from(format!("  {message}")));
-            }
-        }
-    } else {
-        lines.push(Line::from("  No downloads yet.").bold());
-        lines.push(Line::from("  Select a game in Library and press i.").fg(QUIET));
+fn downloads(frame: &mut Frame, area: Rect, app: &App, targets: &mut Targets) {
+    let waiting = app.queue.iter().filter(|item| item.pending()).count();
+    let title = format!(" ⇅ Downloads · {waiting} ");
+    let block = panel(true).title(title.as_str());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    targets.list = inner;
+    if app.queue.is_empty() {
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from("  No downloads yet.").bold(),
+                Line::from("  Select a game in Library and press i.").fg(QUIET),
+            ]),
+            inner,
+        );
+        return;
     }
-    display(frame, area, " ⇅ Downloads ", lines);
+    const ROWS: u16 = 4;
+    let visible = usize::from((inner.height / ROWS).max(1));
+    let offset = app.download_selected.saturating_sub(visible - 1);
+    // The place in line of each waiting item, for "next" and "3rd in line".
+    let mut place = 0;
+    let places: Vec<usize> = app
+        .queue
+        .iter()
+        .map(|item| {
+            if item.state == State::Queued {
+                place += 1;
+            }
+            place
+        })
+        .collect();
+    for (index, item) in app.queue.iter().enumerate().skip(offset).take(visible) {
+        let y = inner.y + (index - offset) as u16 * ROWS;
+        let height = ROWS.min(inner.bottom().saturating_sub(y));
+        let row = Rect::new(inner.x, y, inner.width, height);
+        let selected = index == app.download_selected;
+        let place = places[index];
+        frame.render_widget(
+            Paragraph::new(download_lines(item, selected, place, inner.width)),
+            row,
+        );
+        targets.add(row, Action::Download(index));
+    }
+}
+
+/// Three lines for one download: the game, a progress bar with sizes, and its state.
+fn download_lines(item: &Item, selected: bool, place: usize, width: u16) -> Vec<Line<'static>> {
+    let marker = if selected { "▌ " } else { "  " };
+    let kind = if item.update { "Update" } else { "Install" };
+    let store = format!("{} · {kind} ", item.service.label());
+    let room = usize::from(width).saturating_sub(store.chars().count() + 3);
+    let title = title_column(&item.title, room);
+    let title_style = if selected {
+        selected_style()
+    } else {
+        Style::new().bold()
+    };
+    let mut lines = vec![Line::from(vec![
+        Span::raw(marker).fg(Color::Cyan),
+        Span::styled(title, title_style),
+        Span::raw(" "),
+        Span::raw(store).fg(QUIET),
+    ])];
+
+    let progress = &item.progress;
+    let fraction = match item.state {
+        State::Done => Some(1.0),
+        _ => progress.fraction(),
+    };
+    let sizes = match (progress.done, progress.total) {
+        (_, Some(total)) if item.state == State::Done => downloads::size_text(total),
+        (Some(done), Some(total)) => format!(
+            "{} / {}",
+            downloads::size_text(done.min(total)),
+            downloads::size_text(total)
+        ),
+        (None, Some(total)) => downloads::size_text(total),
+        _ => String::new(),
+    };
+    let percent = fraction.map_or("–".to_owned(), |fraction| {
+        format!("{:.1}%", fraction * 100.0)
+    });
+    let bar_width = usize::from(width)
+        .saturating_sub(sizes.chars().count() + 14)
+        .clamp(4, 40);
+    let filled = fraction.map_or(0, |fraction| (fraction * bar_width as f64).round() as usize);
+    let color = match item.state {
+        State::Done => Color::Green,
+        State::Failed(_) => Color::Red,
+        State::Paused => Color::Yellow,
+        _ => ACCENT,
+    };
+    lines.push(Line::from(vec![
+        Span::raw("  "),
+        Span::raw("█".repeat(filled)).fg(color),
+        Span::raw("░".repeat(bar_width - filled)).fg(QUIET),
+        Span::raw(format!(" {percent:>6}  ")),
+        Span::raw(sizes).fg(QUIET),
+    ]));
+
+    let (text, color) = match (&item.state, item.request) {
+        (_, Some(downloads::Request::Pause)) => ("⏸ Pausing…".to_owned(), Color::Yellow),
+        (_, Some(downloads::Request::Cancel)) => ("✕ Cancelling…".to_owned(), Color::Red),
+        (State::Downloading, _) => {
+            let mut text = "⇅ Downloading".to_owned();
+            if let Some(speed) = progress.speed {
+                text.push_str(&format!(" · {}/s", downloads::size_text(speed)));
+            }
+            if let Some(eta) = progress.eta() {
+                text.push_str(&format!(" · {} left", downloads::time_text(eta)));
+            }
+            if item.external {
+                text.push_str(" · started by Jeton 0.8");
+            }
+            (text, ACCENT)
+        }
+        (State::Installing, _) => ("⚙ Installing…".to_owned(), ACCENT),
+        (State::Queued, _) => (
+            match place {
+                1 => "◷ Queued · next".to_owned(),
+                place => format!("◷ Queued · {} in line", ordinal(place)),
+            },
+            QUIET,
+        ),
+        (State::Paused, _) => ("⏸ Paused · p to resume".to_owned(), Color::Yellow),
+        (State::Failed(message), _) => (format!("○ Failed · {message}"), Color::Red),
+        (State::Done, _) => (
+            if item.update {
+                "● Updated"
+            } else {
+                "● Installed"
+            }
+            .to_owned(),
+            Color::Green,
+        ),
+    };
+    lines.push(Line::from(format!("  {text}")).fg(color));
+    lines
+}
+
+fn ordinal(number: usize) -> String {
+    let suffix = match (number % 10, number % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{number}{suffix}")
+}
+
+fn confirm_cancel(frame: &mut Frame, area: Rect, item: &Item, targets: &mut Targets) {
+    let width = area.width.saturating_sub(2).min(56);
+    let height = area.height.min(8);
+    let overlay = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, overlay);
+    let detail = if item.update {
+        "The installed game is kept. The update can start again later."
+    } else {
+        "Its partially downloaded files will be deleted."
+    };
+    display(
+        frame,
+        overlay,
+        " ✕ Cancel download ",
+        vec![
+            Line::from(""),
+            Line::from(format!("  Cancel the download of {}?", item.title)).bold(),
+            Line::from(format!("  {detail}")).fg(QUIET),
+        ],
+    );
+    buttons(
+        frame,
+        Rect::new(overlay.x + 2, overlay.bottom() - 2, width - 4, 1),
+        [
+            shortcut("y", "Cancel download", Action::ConfirmCancel),
+            shortcut("n", "Keep", Action::Back),
+        ],
+        targets,
+    );
 }
 
 fn library(
@@ -444,7 +633,14 @@ fn library(
 
     for (row, game) in games.iter().enumerate().skip(offset).take(visible) {
         let is_selected = row == app.selected;
-        let (status, indicator, color) = status(game.status);
+        let queued = app.queued(game).map(queue_status);
+        let (status, indicator, color) = match &queued {
+            Some((label, glyph, color)) => (label.as_str(), *glyph, *color),
+            None => {
+                let (label, glyph, color) = status(game.status);
+                (label, glyph, color)
+            }
+        };
         let store = &STORES[game.store];
         let marker = if is_selected { "▌" } else { " " };
         let line = if show_columns {
@@ -631,6 +827,25 @@ fn status(status: Status) -> (&'static str, &'static str, Color) {
         Status::Installed => ("Installed", "●", Color::Green),
         Status::Available => ("Available", "○", QUIET),
         Status::Update => ("Update", "↑", Color::Yellow),
+    }
+}
+
+/// A game's library status while it is in Downloads.
+fn queue_status(item: &Item) -> (String, &'static str, Color) {
+    match item.state {
+        State::Downloading | State::Installing => (
+            item.progress
+                .fraction()
+                .map_or("Download".into(), |fraction| {
+                    format!("{:.0}%", fraction * 100.0)
+                }),
+            "⇅",
+            ACCENT,
+        ),
+        State::Queued => ("Queued".into(), "◷", QUIET),
+        State::Paused => ("Paused".into(), "⏸", Color::Yellow),
+        State::Failed(_) => ("Failed".into(), "○", Color::Red),
+        State::Done => ("Installed".into(), "●", Color::Green),
     }
 }
 

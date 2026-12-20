@@ -4,7 +4,7 @@ use std::{
     io,
     path::PathBuf,
     thread::{self, JoinHandle},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use ratatui::{
@@ -16,7 +16,7 @@ use crate::{
     artwork::Artwork,
     backends::{Backends, Service},
     demo::{self, STORES},
-    downloads::{Downloads, Transfer, TransferState},
+    downloads::{self, Downloads, Item, State},
     epic::{Account, Game, Operation, Status},
     launch::{self, Options, Proton, Settings},
     progress,
@@ -65,6 +65,13 @@ pub enum Action {
     Properties,
     Proton,
     Save,
+    Download(usize),
+    PauseResume,
+    Cancel,
+    ConfirmCancel,
+    MoveUp,
+    MoveDown,
+    ClearFinished,
 }
 
 /// The per-game Proton and launch options being edited.
@@ -101,8 +108,14 @@ pub struct App {
     pub settings: Settings,
     pub properties: Option<Properties>,
     downloads: Option<Downloads>,
-    pub transfer: Option<Transfer>,
+    pub queue: Vec<Item>,
+    pub download_selected: usize,
+    /// The queue item whose cancellation waits for confirmation.
+    pub confirm_cancel: Option<u64>,
+    worker_checked: Option<Instant>,
     launch: Option<JoinHandle<io::Result<()>>>,
+    /// The store and id of the game started from Jeton.
+    playing: Option<(Service, String)>,
     starting: Option<Starting>,
     games: Vec<Game>,
     sync: Option<JoinHandle<Vec<Refresh>>>,
@@ -127,6 +140,7 @@ impl App {
     pub fn demo() -> Self {
         Self {
             games: demo::library(),
+            queue: demo::downloads(),
             notice: "◇ Demo library · no accounts connected".into(),
             ..Self::default()
         }
@@ -138,7 +152,7 @@ impl App {
             backends: Some(backends),
             artwork: Artwork::live(),
             settings: Settings::load(),
-            transfer: downloads.current(),
+            queue: downloads.list(),
             downloads: Some(downloads),
             ..Self::default()
         };
@@ -146,6 +160,13 @@ impl App {
             .settings
             .store_filter()
             .and_then(|name| STORES.iter().position(|store| store.name == name));
+        // Games still in Jeton 0.8's id folders move to named folders when nothing uses them.
+        let moved = app
+            .backends
+            .as_ref()
+            .zip(app.downloads.as_ref())
+            .and_then(|(backends, downloads)| crate::migrate::run(backends, downloads, false).ok())
+            .map_or(0, |report| report.iter().filter(|(ok, _)| *ok).count());
         let needs_metadata = app.load_cached(Service::Epic);
         for service in &Service::ALL[1..] {
             app.load_cached(*service);
@@ -159,6 +180,18 @@ impl App {
                 "Open Settings to sign in to a store"
             }
             .into();
+        }
+        if moved > 0 {
+            app.notice = format!("● Moved {moved} games to ~/Games/Jeton/<Store>/<Game>");
+        }
+        if let Some(downloads) = &app.downloads
+            && app
+                .queue
+                .iter()
+                .any(|item| item.state == State::Queued || item.active())
+            && let Err(error) = downloads.ensure_worker()
+        {
+            app.notice = format!("Could not resume downloads: {error}");
         }
         app
     }
@@ -233,33 +266,79 @@ impl App {
         self.sync.is_some()
     }
 
-    pub fn download_running(&self) -> bool {
-        self.transfer.as_ref().is_some_and(Transfer::running)
+    /// Downloads are waiting or running, so the queue is followed.
+    fn downloads_moving(&self) -> bool {
+        self.queue
+            .iter()
+            .any(|item| item.state == State::Queued || item.active())
     }
 
     pub fn needs_tick(&self) -> bool {
-        self.busy() || self.download_running() || self.launch.is_some()
+        self.busy() || self.downloads_moving() || self.launch.is_some()
+    }
+
+    /// The unfinished queue item of a game.
+    pub fn queued(&self, game: &Game) -> Option<&Item> {
+        let service = Service::from_index(game.store)?;
+        let id = game.id.as_deref()?;
+        self.queue
+            .iter()
+            .find(|item| item.is(service, id) && item.pending())
+    }
+
+    /// Reads the queue again and reports downloads that finished since the last look.
+    fn reload_queue(&mut self) {
+        let Some(downloads) = &self.downloads else {
+            return;
+        };
+        let next = downloads.list();
+        let mut changed = Vec::new();
+        for old in &self.queue {
+            let new = next
+                .iter()
+                .find(|item| item.key == old.key && item.external == old.external);
+            let notice = match (new.map(|item| &item.state), &old.state) {
+                (Some(State::Done), State::Done) | (Some(State::Failed(_)), State::Failed(_)) => {
+                    continue;
+                }
+                (Some(State::Done), _) => format!(
+                    "● {}: {} complete",
+                    old.title,
+                    if old.update { "update" } else { "installation" }
+                ),
+                (Some(State::Failed(message)), _) => format!("{}: {message}", old.title),
+                (None, _) if old.external => format!("● {}: download ended", old.title),
+                _ => continue,
+            };
+            changed.push((old.service, notice));
+        }
+        self.queue = next;
+        self.download_selected = self
+            .download_selected
+            .min(self.queue.len().saturating_sub(1));
+        for (service, notice) in changed {
+            self.notice = notice;
+            self.load_cached(service);
+        }
     }
 
     pub fn collect_jobs(&mut self) {
         self.collect_sync();
-        if self.download_running()
-            && let Some(downloads) = &self.downloads
-        {
-            let next = downloads.current();
-            self.transfer = next;
-            if let Some(transfer) = &self.transfer
-                && !transfer.running()
+        if self.downloads_moving() {
+            self.reload_queue();
+            // A worker that stopped unexpectedly is started again for the waiting games.
+            if self
+                .worker_checked
+                .is_none_or(|checked| checked.elapsed() >= Duration::from_secs(2))
+                && let Some(downloads) = &self.downloads
             {
-                let service = transfer.service;
-                self.notice = match &transfer.state {
-                    TransferState::Complete => {
-                        format!("● {}: installation complete", transfer.title)
-                    }
-                    TransferState::Failed(message) => format!("{}: {message}", transfer.title),
-                    TransferState::Running => unreachable!(),
-                };
-                self.load_cached(service);
+                self.worker_checked = Some(Instant::now());
+                if self.queue.iter().any(|item| item.state == State::Queued)
+                    && !self.queue.iter().any(|item| item.external)
+                    && let Err(error) = downloads.ensure_worker()
+                {
+                    self.notice = format!("Could not start the download worker: {error}");
+                }
             }
         }
         if let Some(starting) = &mut self.starting {
@@ -278,6 +357,7 @@ impl App {
             && let Some(job) = self.launch.take()
         {
             self.starting = None;
+            self.playing = None;
             self.notice = match job.join() {
                 Ok(Ok(())) => "Game closed.".into(),
                 Ok(Err(error)) => error.to_string(),
@@ -395,6 +475,12 @@ impl App {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
                     self.apply(Action::Quit);
+                } else if self.confirm_cancel.is_some() {
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Enter => self.apply(Action::ConfirmCancel),
+                        KeyCode::Char('n') | KeyCode::Esc => self.apply(Action::Back),
+                        _ => {}
+                    }
                 } else if self.properties.is_some() {
                     self.properties_key(key.code, key.modifiers);
                 } else if self.filtering {
@@ -415,7 +501,7 @@ impl App {
                         _ => {}
                     }
                 } else {
-                    self.key(key.code, targets.page_size);
+                    self.key(key.code, key.modifiers, targets.page_size);
                 }
             }
             Event::Mouse(mouse) => {
@@ -437,7 +523,8 @@ impl App {
         }
     }
 
-    fn key(&mut self, key: KeyCode, page_size: usize) {
+    fn key(&mut self, key: KeyCode, modifiers: KeyModifiers, page_size: usize) {
+        let shift = modifiers.contains(KeyModifiers::SHIFT);
         match key {
             KeyCode::Esc => self.apply(Action::Back),
             KeyCode::Char('q') => self.apply(Action::Quit),
@@ -481,6 +568,13 @@ impl App {
             }
             KeyCode::Char('h') if self.tab == Tab::Settings => self.apply(Action::Heroic),
             KeyCode::Char('c') if self.tab == Tab::Settings => self.apply(Action::Proton),
+            KeyCode::Up if self.tab == Tab::Downloads && shift => self.apply(Action::MoveUp),
+            KeyCode::Down if self.tab == Tab::Downloads && shift => self.apply(Action::MoveDown),
+            KeyCode::Char('p') | KeyCode::Char(' ') if self.tab == Tab::Downloads => {
+                self.apply(Action::PauseResume)
+            }
+            KeyCode::Char('c') if self.tab == Tab::Downloads => self.apply(Action::Cancel),
+            KeyCode::Char('x') if self.tab == Tab::Downloads => self.apply(Action::ClearFinished),
             KeyCode::Char('o') => self.apply(Action::Properties),
             KeyCode::Char('p') => self.apply(Action::Play),
             KeyCode::Char('i') => self.apply(Action::Install),
@@ -530,6 +624,7 @@ impl App {
                 self.filtering = false;
             }
             Action::Help => self.help = !self.help,
+            Action::Back if self.confirm_cancel.is_some() => self.confirm_cancel = None,
             Action::Back if self.properties.is_some() => self.properties = None,
             Action::Back if self.help => self.help = false,
             Action::Back if self.filtering => self.filtering = false,
@@ -544,9 +639,18 @@ impl App {
             Action::Quit => self.quit = true,
             Action::Login(service)
                 if self.tab == Tab::Settings
-                    && self.backends.is_some()
-                    && !self.busy()
-                    && !self.download_running() =>
+                    && self
+                        .queue
+                        .iter()
+                        .any(|item| item.service == service && item.active()) =>
+            {
+                self.notice = format!(
+                    "Pause the {} download before signing in again.",
+                    service.label()
+                );
+            }
+            Action::Login(service)
+                if self.tab == Tab::Settings && self.backends.is_some() && !self.busy() =>
             {
                 self.focused_store = service as usize;
                 self.operation = Some((service, Operation::Login));
@@ -556,27 +660,23 @@ impl App {
                 if self.tab == Tab::Settings
                     && self.backends.is_some()
                     && !self.busy()
-                    && !self.download_running()
+                    && !self.queue.iter().any(Item::active)
                     && self.launch.is_none() =>
             {
                 self.adopt_heroic = true;
             }
             Action::Heroic if self.tab == Tab::Settings && self.backends.is_some() => {
-                self.notice = "Import from Heroic after the current store job finishes.".into();
+                self.notice = "Import from Heroic when no game is running or downloading.".into();
             }
             Action::Proton if self.tab == Tab::Settings => self.cycle_default_proton(),
             Action::Properties if self.tab == Tab::Library => self.open_properties(),
             Action::Save => self.save_properties(),
             Action::Sync => {
                 self.artwork.retry_failed();
-                if self.download_running() {
-                    self.notice = "Refresh is available after the current download.".into();
-                } else {
-                    self.refresh(None);
-                }
+                self.refresh(None);
             }
             Action::Play | Action::Install | Action::Uninstall
-                if self.tab == Tab::Library && !self.busy() =>
+                if self.tab == Tab::Library && (matches!(action, Action::Play) || !self.busy()) =>
             {
                 let selected = self.games().get(self.selected).and_then(|game| {
                     let service = Service::from_index(game.store)?;
@@ -604,42 +704,199 @@ impl App {
                     self.run_game_action(service, operation, title);
                 }
             }
+            Action::Download(index) if index < self.queue.len() => self.download_selected = index,
+            Action::PauseResume | Action::Cancel | Action::MoveUp | Action::MoveDown
+                if self.tab == Tab::Downloads =>
+            {
+                self.control_download(action)
+            }
+            Action::ConfirmCancel => {
+                if let Some(key) = self.confirm_cancel.take() {
+                    let title = self
+                        .queue
+                        .iter()
+                        .find(|item| item.key == key)
+                        .map(|item| item.title.clone());
+                    let result = match (&self.downloads, &self.backends) {
+                        (Some(downloads), Some(backends)) => downloads.cancel(key, backends),
+                        _ => {
+                            downloads::cancel(&mut self.queue, key, false);
+                            Ok(())
+                        }
+                    };
+                    self.notice = match result {
+                        Ok(()) => format!("{}: download cancelled", title.unwrap_or_default()),
+                        Err(error) => error.to_string(),
+                    };
+                    self.reload_queue();
+                }
+            }
+            Action::ClearFinished if self.tab == Tab::Downloads => {
+                match &self.downloads {
+                    Some(downloads) => {
+                        if let Err(error) = downloads.clear() {
+                            self.notice = error.to_string();
+                        }
+                    }
+                    None => downloads::clear(&mut self.queue),
+                }
+                self.reload_queue();
+            }
             _ => {}
         }
     }
 
+    /// Pauses, resumes, cancels or moves the selected download.
+    fn control_download(&mut self, action: Action) {
+        let Some(item) = self.queue.get(self.download_selected).cloned() else {
+            return;
+        };
+        if item.external {
+            self.notice = "Jeton 0.8 started this download; it finishes on its own.".into();
+            return;
+        }
+        let key = item.key;
+        let paused = matches!(item.state, State::Paused | State::Failed(_));
+        match action {
+            Action::Cancel if item.pending() => {
+                self.confirm_cancel = Some(key);
+                return;
+            }
+            Action::PauseResume if !item.pending() => return,
+            Action::Cancel => return,
+            _ => {}
+        }
+        let delta = if matches!(action, Action::MoveUp) {
+            -1
+        } else {
+            1
+        };
+        let result = match &self.downloads {
+            Some(downloads) => match action {
+                Action::PauseResume if paused => downloads.resume(key),
+                Action::PauseResume => downloads.pause(key),
+                _ => downloads.shift(key, delta),
+            },
+            None => {
+                match action {
+                    Action::PauseResume if paused => {
+                        downloads::resume(&mut self.queue, key);
+                    }
+                    Action::PauseResume => downloads::pause(&mut self.queue, key, false),
+                    _ => {
+                        downloads::shift(&mut self.queue, key, delta);
+                    }
+                }
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            self.notice = error.to_string();
+        }
+        self.reload_queue();
+        if matches!(action, Action::MoveUp | Action::MoveDown) {
+            self.download_selected = self
+                .queue
+                .iter()
+                .position(|item| item.key == key)
+                .unwrap_or(self.download_selected);
+        }
+    }
+
+    /// Starts a game action. Only actions on the same game conflict: a game that is
+    /// downloading cannot start, and a running game cannot be updated or removed.
     fn run_game_action(&mut self, service: Service, operation: Operation, title: String) {
+        let id = match &operation {
+            Operation::Install(id)
+            | Operation::Update(id)
+            | Operation::Play(id)
+            | Operation::Uninstall(id) => id.clone(),
+            Operation::Login => return,
+        };
+        if let Some(reason) = self.conflict(service, &id, &operation, &title) {
+            self.notice = reason;
+            return;
+        }
         match operation {
-            Operation::Install(ref id) | Operation::Update(ref id) if self.launch.is_none() => {
-                if let Some(downloads) = &self.downloads {
-                    self.notice = match downloads.start(
-                        service,
-                        id.clone(),
-                        title,
-                        matches!(operation, Operation::Update(_)),
-                    ) {
-                        Ok(()) => "⇅ Download started · see Downloads".into(),
+            Operation::Install(_) | Operation::Update(_) => {
+                let update = matches!(operation, Operation::Update(_));
+                if let (Some(downloads), Some(backends)) = (&self.downloads, &self.backends) {
+                    let waiting = self.queue.iter().any(|item| {
+                        item.pending() && !item.external && item.state != State::Paused
+                    });
+                    let result = if update {
+                        Ok(None)
+                    } else {
+                        backends.destination(service, &id, &title, &downloads.taken())
+                    }
+                    .and_then(|folder| {
+                        downloads.enqueue(service, id, title.clone(), update, folder)
+                    });
+                    self.notice = match result {
+                        Ok(()) if waiting => format!("◷ {title} queued · see Downloads"),
+                        Ok(()) => format!("⇅ Downloading {title} · see Downloads"),
                         Err(error) => error.to_string(),
                     };
-                    self.transfer = downloads.current();
+                    self.reload_queue();
                 }
             }
-            Operation::Play(ref id) if !self.download_running() && self.launch.is_none() => {
+            Operation::Play(_) => {
                 if let Some(backends) = self.backends.clone() {
                     self.starting = Some(Starting {
-                        log: crate::backends::GameLog::path(service.log_store(), id).ok(),
+                        log: crate::backends::GameLog::path(service.log_store(), &id).ok(),
                         title,
                         clock: Instant::now(),
                         since: SystemTime::now(),
                         stage: None,
                     });
+                    self.playing = Some((service, id));
                     self.launch = Some(thread::spawn(move || backends.run(service, &operation)));
                 }
             }
-            Operation::Uninstall(_) if !self.download_running() && self.launch.is_none() => {
-                self.operation = Some((service, operation));
+            Operation::Uninstall(_) => self.operation = Some((service, operation)),
+            Operation::Login => {}
+        }
+    }
+
+    /// Why an action cannot run on this game now, if it cannot.
+    fn conflict(
+        &self,
+        service: Service,
+        id: &str,
+        operation: &Operation,
+        title: &str,
+    ) -> Option<String> {
+        let queued = self
+            .queue
+            .iter()
+            .find(|item| item.is(service, id) && item.pending());
+        let running = self
+            .playing
+            .as_ref()
+            .is_some_and(|(store, game)| *store == service && game == id);
+        match operation {
+            Operation::Play(_) if self.launch.is_some() => {
+                Some("A game is already running from Jeton.".into())
             }
-            _ => self.notice = "Wait for the current game operation to finish.".into(),
+            Operation::Play(_) if queued.is_some_and(Item::active) => Some(format!(
+                "{title} is downloading. Pause it in Downloads or wait for it to finish."
+            )),
+            Operation::Play(_) if queued.is_some_and(Item::touches_files) => Some(format!(
+                "{title} has an unfinished download. Resume or cancel it in Downloads."
+            )),
+            Operation::Install(_) | Operation::Update(_) if running => {
+                Some(format!("Close {title} before updating it."))
+            }
+            Operation::Install(_) | Operation::Update(_) if queued.is_some() => {
+                Some(format!("{title} is already in Downloads."))
+            }
+            Operation::Uninstall(_) if self.launch.is_some() => {
+                Some("Close the running game before uninstalling.".into())
+            }
+            Operation::Uninstall(_) if queued.is_some() => Some(format!(
+                "{title} is in Downloads. Cancel its download first."
+            )),
+            _ => None,
         }
     }
 
@@ -776,7 +1033,12 @@ impl App {
     }
 
     fn move_by(&mut self, delta: isize) {
-        if self.tab == Tab::Library && !self.help && !self.details {
+        if self.tab == Tab::Downloads && !self.help {
+            self.download_selected = self
+                .download_selected
+                .saturating_add_signed(delta)
+                .min(self.queue.len().saturating_sub(1));
+        } else if self.tab == Tab::Library && !self.help && !self.details {
             self.selected = self
                 .selected
                 .saturating_add_signed(delta)
@@ -921,6 +1183,112 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(text.contains("Launch settings") && text.contains("Proton"));
+    }
+
+    fn queued(id: &str, state: State, started: bool) -> Item {
+        let mut item = crate::demo::downloads().remove(0);
+        item.id = id.into();
+        item.state = state;
+        item.started = started;
+        item
+    }
+
+    #[test]
+    fn downloads_only_block_actions_on_the_same_game() {
+        let mut app = App {
+            queue: vec![queued("witcher", State::Downloading, true)],
+            ..App::default()
+        };
+        let play = |id: &str| Operation::Play(id.into());
+        assert_eq!(
+            app.conflict(Service::Gog, "celeste", &play("celeste"), "Celeste"),
+            None
+        );
+        assert_eq!(
+            app.conflict(Service::Epic, "witcher", &play("witcher"), "W"),
+            None
+        );
+        assert!(
+            app.conflict(Service::Gog, "witcher", &play("witcher"), "W")
+                .is_some()
+        );
+        let uninstall = Operation::Uninstall("witcher".into());
+        assert!(
+            app.conflict(Service::Gog, "witcher", &uninstall, "W")
+                .is_some()
+        );
+        let uninstall = Operation::Uninstall("celeste".into());
+        assert_eq!(app.conflict(Service::Gog, "celeste", &uninstall, "C"), None);
+        let install = Operation::Install("witcher".into());
+        assert!(
+            app.conflict(Service::Gog, "witcher", &install, "W")
+                .is_some()
+        );
+
+        // A queued update that has not started leaves the installed game playable.
+        app.queue = vec![queued("witcher", State::Queued, false)];
+        assert_eq!(
+            app.conflict(Service::Gog, "witcher", &play("witcher"), "W"),
+            None
+        );
+        // A paused one may have half-written files.
+        app.queue = vec![queued("witcher", State::Paused, true)];
+        assert!(
+            app.conflict(Service::Gog, "witcher", &play("witcher"), "W")
+                .is_some()
+        );
+
+        // Only one game runs at a time, and the running game is not updated under it.
+        app.launch = Some(thread::spawn(|| Ok(())));
+        app.playing = Some((Service::Gog, "celeste".into()));
+        assert!(
+            app.conflict(Service::Gog, "other", &play("other"), "O")
+                .is_some()
+        );
+        let update = Operation::Update("celeste".into());
+        assert!(
+            app.conflict(Service::Gog, "celeste", &update, "C")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn download_controls_work_on_the_demo_queue_and_render() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::demo();
+        app.tab = Tab::Downloads;
+        let render = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            let mut graphics = crate::graphics::Graphics::new();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, app, &mut Targets::default(), &mut graphics))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let text = render(&mut app);
+        assert!(text.contains("Downloading · 18 MiB/s"), "{text}");
+        assert!(text.contains("Queued · next") && text.contains("Paused"));
+        assert!(text.contains("42.5%") && text.contains("9.8 GiB / 23.0 GiB"));
+
+        app.key(KeyCode::Char('p'), KeyModifiers::NONE, 5);
+        assert_eq!(app.queue[0].state, State::Paused);
+        app.key(KeyCode::Char('p'), KeyModifiers::NONE, 5);
+        assert_eq!(app.queue[0].state, State::Queued);
+        app.key(KeyCode::Down, KeyModifiers::SHIFT, 5);
+        assert_eq!(app.queue[1].title, "Cinder Atlas");
+        assert_eq!(app.download_selected, 1);
+        app.key(KeyCode::Char('c'), KeyModifiers::NONE, 5);
+        assert!(render(&mut app).contains("Cancel the download of Cinder Atlas?"));
+        app.handle(Event::Key(KeyCode::Char('y').into()), &Targets::default());
+        assert!(app.queue.iter().all(|item| item.title != "Cinder Atlas"));
+        app.key(KeyCode::Char('x'), KeyModifiers::NONE, 5);
+        assert!(app.queue.iter().all(Item::pending));
     }
 
     #[test]

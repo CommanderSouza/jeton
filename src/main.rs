@@ -12,6 +12,7 @@ mod heroic;
 mod itch;
 mod launch;
 mod luna;
+mod migrate;
 mod progress;
 mod ui;
 mod umu;
@@ -26,10 +27,9 @@ use ratatui::crossterm::{
 fn main() -> ExitCode {
     match env::args_os().skip(1).collect::<Vec<_>>().as_slice() {
         [] => run_app(launch()),
-        [flag, generation] if flag == "--transfer-worker" => run_app(
-            downloads::Downloads::new()
-                .and_then(|downloads| downloads.run(&generation.to_string_lossy())),
-        ),
+        [flag] if flag == "--download-worker" => {
+            run_app(downloads::Downloads::new().and_then(|downloads| downloads.work()))
+        }
         [flag, id, rest @ ..]
             if flag == "--itch-transfer" && rest.iter().all(|arg| arg == "--update") =>
         {
@@ -38,6 +38,11 @@ fn main() -> ExitCode {
                     itch.perform_transfer(&id.to_string_lossy(), !rest.is_empty())
                 }),
             )
+        }
+        [command, rest @ ..]
+            if command == "migrate-installs" && rest.iter().all(|arg| arg == "--dry-run") =>
+        {
+            migrate_installs(!rest.is_empty())
         }
         [arg] if arg == "--demo" => run_app(ratatui::run(|terminal| {
             draw(terminal, &mut app::App::demo())
@@ -48,14 +53,36 @@ fn main() -> ExitCode {
         }
         [arg] if arg == "--help" || arg == "-h" => {
             println!(
-                "Jeton — terminal game launcher\n\nUsage: jeton [--demo | --help | --version]"
+                "Jeton — terminal game launcher\n\nUsage: jeton [--demo | --help | --version]\n       jeton migrate-installs [--dry-run]\n\nmigrate-installs moves games from Jeton 0.8's id folders to ~/Games/Jeton/<Store>/<Game>."
             );
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("Usage: jeton [--demo | --help | --version]");
+            eprintln!("Usage: jeton [--demo | --help | --version | migrate-installs [--dry-run]]");
             ExitCode::from(2)
         }
+    }
+}
+
+fn migrate_installs(dry_run: bool) -> ExitCode {
+    let report = backends::Backends::worker()
+        .and_then(|backends| migrate::run(&backends, &downloads::Downloads::new()?, dry_run));
+    match report {
+        Ok(lines) if lines.is_empty() => {
+            println!("All games already use ~/Games/Jeton/<Store>/<Game>.");
+            ExitCode::SUCCESS
+        }
+        Ok(lines) => {
+            for (_, line) in &lines {
+                println!("{line}");
+            }
+            if lines.iter().all(|(ok, _)| *ok) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => run_app(Err(error)),
     }
 }
 
