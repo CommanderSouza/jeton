@@ -69,6 +69,25 @@ for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all con
 executables.
 `JETON_PROTON` can set the fallback Proton (a full Proton directory path) when none is chosen in Jeton.
 
+## Game sizes
+
+Like a store page, the details of a game you have not installed show its **Download** and the
+**Disk space** it needs, so you know before pressing `i`. Jeton asks the store helper in the
+background once a game stays selected for a moment, one game at a time, and keeps the answer in
+`${XDG_STATE_HOME:-$HOME/.local/state}/jeton/sizes.json` for a week. The details show `…` while
+the store answers and `unknown` when it cannot; `F5` asks again.
+
+- **Epic:** Legendary's manifest of the Windows build. For the few games with optional parts
+  (Fortnite, Cyberpunk 2077), Jeton installs only the required ones, so the install can be smaller.
+- **Amazon Luna:** Nile's total of the build's files. Amazon sends them uncompressed, so the
+  download and the disk space are the same.
+- **GOG:** gogdl's size of the Windows build in English, without DLCs, as Jeton installs it.
+- **itch.io:** the size itch.io lists for the build Jeton would pick. It is the download only;
+  itch.io does not list the unpacked size.
+
+Installed games show their size **On disk**: Epic, Amazon and itch.io games as their store
+recorded it, and GOG games measured from their folder. Custom games show no size.
+
 ## Custom games
 
 Games from no store, such as a private-server client unpacked into a folder, can join the
@@ -179,7 +198,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.10.0/ -o packaging/arch/jeton-0.10.0.tar.gz HEAD
+git archive --prefix=jeton-0.11.0/ -o packaging/arch/jeton-0.11.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 
