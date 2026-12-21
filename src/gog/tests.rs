@@ -148,3 +148,43 @@ fn a_missing_adopted_folder_falls_back_to_jetons_own_install() {
     assert_eq!(install.folder, game);
     assert!(!install.adopted);
 }
+
+#[test]
+fn size_adds_the_shared_files_and_english_from_a_fake_gogdl() {
+    let temp = tempfile::tempdir().unwrap();
+    let gog = Gog {
+        root: temp.path().to_owned(),
+    };
+    let arguments = temp.path().join("arguments");
+    // Shaped like `gogdl info`: per-language sizes of the base game, DLCs listed apart.
+    let script = format!(
+        r#"echo "$@" > '{}'
+echo '[GENERIC DOWNLOAD_MANAGER] INFO: Getting builds' >&2
+echo '{{"size":{{"*":{{"download_size":1000,"disk_size":3000}},"en-US":{{"download_size":200,"disk_size":400}},"de-DE":{{"download_size":250,"disk_size":500}}}},"dlcs":[{{"title":"Extra","id":"2","size":{{"*":{{"download_size":9,"disk_size":9}}}}}}],"buildId":"5","languages":["en-US","de-DE"],"folder_name":"Cinder Atlas","dependencies":[],"versionEtag":null,"versionName":"1.0","available_branches":[null],"builds":{{}}}}'"#,
+        arguments.display()
+    );
+    let mut fake = Command::new("sh");
+    fake.args(["-c", &script, "gogdl"]);
+    let size = gog.size_with(fake, "1207658924").unwrap();
+    assert_eq!(
+        fs::read_to_string(&arguments).unwrap().trim(),
+        "info 1207658924 --platform windows --skip-dlcs"
+    );
+    assert_eq!(size.install, Some(3400));
+    assert_eq!(size.download, Some(1200));
+
+    // A game with a single language has no `*` entry.
+    let single = json!({"size": {"fr-FR": {"download_size": 70, "disk_size": 90}}});
+    assert_eq!(
+        info_size(&single),
+        Some(crate::sizes::Size {
+            install: Some(90),
+            download: Some(70)
+        })
+    );
+    assert_eq!(info_size(&json!({"size": {}})), None);
+    assert_eq!(info_size(&json!({"error": true})), None);
+    let mut failing = Command::new("sh");
+    failing.args(["-c", "echo 'No builds found' >&2; exit 1"]);
+    assert!(gog.size_with(failing, "1207658924").is_err());
+}

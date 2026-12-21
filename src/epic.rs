@@ -293,6 +293,19 @@ impl Epic {
         Some(crate::downloads::folder_name(name, id))
     }
 
+    /// The download and disk size of a game's current Windows build, from Legendary's manifest.
+    pub fn size(&self, id: &str) -> io::Result<crate::sizes::Size> {
+        self.size_with(self.command(), id)
+    }
+
+    fn size_with(&self, mut command: Command, id: &str) -> io::Result<crate::sizes::Size> {
+        if !valid_id(id) {
+            return Err(io::Error::other("Invalid Epic game ID."));
+        }
+        command.args(["info", "--json", "--platform", "Windows", "--", id]);
+        Ok(info_size(&crate::sizes::helper_json(command)?))
+    }
+
     /// Forgets Legendary's resume record of a cancelled new install.
     pub fn discard_resume(&self, id: &str) -> io::Result<()> {
         if !valid_id(id) {
@@ -438,6 +451,14 @@ fn library(owned: Vec<Owned>, installed: Vec<Installed>) -> Vec<Game> {
         .collect();
     games.sort_by_cached_key(|game| game.title.to_lowercase());
     games
+}
+
+/// Legendary's `info --json` keeps the manifest's sizes under `manifest`.
+fn info_size(info: &serde_json::Value) -> crate::sizes::Size {
+    crate::sizes::Size {
+        install: crate::sizes::bytes(&info["manifest"]["disk_size"]),
+        download: crate::sizes::bytes(&info["manifest"]["download_size"]),
+    }
 }
 
 pub(crate) fn single_line(text: &str) -> String {

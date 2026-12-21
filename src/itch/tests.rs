@@ -212,3 +212,32 @@ fn butler_progress_is_printed_like_the_other_helpers() {
         "= Progress: 50.00%, ETA: 00:00:00"
     );
 }
+
+#[test]
+fn size_is_the_listed_size_of_the_upload_jeton_installs() {
+    let temp = tempfile::tempdir().unwrap();
+    let request = temp.path().join("request");
+    let script = format!(
+        r#"read request
+echo "$request" > '{}'
+echo '{{"jsonrpc":"2.0","id":1,"result":{{"uploads":[
+{{"id":1,"type":"soundtrack","size":99999,"platforms":{{"linux":"all"}}}},
+{{"id":4,"type":"default","size":1000,"platforms":{{"windows":"all"}}}},
+{{"id":5,"type":"default","storage":"build","size":524288000,"platforms":{{"linux":"amd64"}}}}
+]}}}}' | tr -d '\n'
+echo
+read request
+echo '{{"jsonrpc":"2.0","id":2,"result":{{"uploads":[{{"id":7,"type":"default","platforms":{{"windows":"all"}}}}]}}}}'
+read request"#,
+        request.display()
+    );
+    let mut butler = Butler::spawn(Command::new("sh").args(["-c", &script])).unwrap();
+    let size = upload_size(&mut butler, 12).unwrap();
+    assert_eq!(size.download, Some(524288000));
+    assert_eq!(size.install, None);
+    let sent: Value = serde_json::from_str(&fs::read_to_string(&request).unwrap()).unwrap();
+    assert_eq!(sent["method"], "Fetch.GameUploads");
+    assert_eq!(sent["params"], json!({ "gameId": 12, "compatible": false }));
+    // An upload with no listed size leaves the size unknown.
+    assert!(upload_size(&mut butler, 12).is_err());
+}

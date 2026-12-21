@@ -141,6 +141,27 @@ pub fn library() -> Vec<Game> {
         .collect()
 }
 
+/// The sizes a store would report for the demo games that are not installed.
+pub fn size(title: &str) -> Option<crate::sizes::Size> {
+    const MIB: u64 = 1024 * 1024;
+    let (download, install) = match title {
+        "Cinder Atlas" => (18_637 * MIB, 23 * 1024 * MIB),
+        "Floodlight" => (5_222 * MIB, 7 * 1024 * MIB),
+        "Juniper Run" => (3_686 * MIB, 3_686 * MIB),
+        "Glass Garden" => {
+            return Some(crate::sizes::Size {
+                install: None,
+                download: Some(412 * MIB),
+            });
+        }
+        _ => return None,
+    };
+    Some(crate::sizes::Size {
+        install: Some(install),
+        download: Some(download),
+    })
+}
+
 /// A custom game, kept in memory.
 pub fn custom() -> crate::custom::Library {
     crate::custom::Library::memory(vec![crate::custom::Entry {

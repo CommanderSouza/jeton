@@ -73,3 +73,39 @@ fn backend_errors_do_not_repeat_credentials_or_raw_responses() {
         .unwrap();
     assert!(!error.to_string().contains("example-sensitive-response"));
 }
+
+#[test]
+fn size_comes_from_legendary_info_with_a_fake_helper() {
+    let temp = tempfile::tempdir().unwrap();
+    let epic = Epic {
+        root: temp.path().to_owned(),
+    };
+    let arguments = temp.path().join("arguments");
+    // Shaped like `legendary info --json`: sizes of the Windows manifest, logs on stderr.
+    let script = format!(
+        r#"echo "$@" > '{}'
+echo '[cli] INFO: Getting game metadata...' >&2
+echo '{{"game":{{"app_name":"Sugar","title":"Sugar"}},"install":null,"manifest":{{"size":1210,"disk_size":4831838208,"download_size":2147483648,"tag_disk_size":[],"tag_download_size":[]}}}}'"#,
+        arguments.display()
+    );
+    let mut fake = Command::new("sh");
+    fake.args(["-c", &script, "legendary"]);
+    let size = epic.size_with(fake, "Sugar").unwrap();
+    assert_eq!(
+        fs::read_to_string(&arguments).unwrap().trim(),
+        "info --json --platform Windows -- Sugar"
+    );
+    assert_eq!(size.install, Some(4831838208));
+    assert_eq!(size.download, Some(2147483648));
+    // No manifest (the game is not available for Windows) leaves the size unknown.
+    let mut fake = Command::new("sh");
+    fake.args([
+        "-c",
+        r#"echo '{"game":null,"install":null,"manifest":null}'"#,
+    ]);
+    assert_eq!(
+        epic.size_with(fake, "Sugar").unwrap(),
+        crate::sizes::Size::default()
+    );
+    assert!(epic.size_with(Command::new("true"), "../x").is_err());
+}

@@ -189,6 +189,20 @@ impl Luna {
         Ok(command)
     }
 
+    /// The size of a game's current build. Nile downloads its files uncompressed, so the total
+    /// it reports is both the download and the space on disk.
+    pub fn size(&self, id: &str) -> io::Result<crate::sizes::Size> {
+        self.size_with(self.command(), id)
+    }
+
+    fn size_with(&self, mut command: Command, id: &str) -> io::Result<crate::sizes::Size> {
+        if !valid_id(id) {
+            return Err(io::Error::other("Invalid Amazon game ID."));
+        }
+        command.args(["install", id, "--info", "--json"]);
+        Ok(info_size(&crate::sizes::helper_json(command)?))
+    }
+
     pub(crate) fn prefix(&self, id: &str) -> PathBuf {
         self.root.join("prefixes").join(id)
     }
@@ -245,6 +259,15 @@ impl Luna {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Nile's `install --info --json` prints `{"download_size": <bytes>}`.
+fn info_size(info: &serde_json::Value) -> crate::sizes::Size {
+    let total = crate::sizes::bytes(&info["download_size"]);
+    crate::sizes::Size {
+        install: total,
+        download: total,
     }
 }
 

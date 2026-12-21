@@ -18,6 +18,7 @@ use crate::{
     epic::{Game, Status},
     graphics::{Graphics, Slot},
     launch,
+    sizes::{Shown, Size},
 };
 
 const ACCENT: Color = Color::Blue;
@@ -839,12 +840,7 @@ fn details(
             Span::raw(options),
         ]));
     }
-    if let Some(size) = game.size {
-        fields.push(Line::from(vec![
-            Span::raw("On disk    ").fg(ACCENT),
-            Span::raw(format!("{:.1} GiB", size as f64 / 1024_f64.powi(3))),
-        ]));
-    }
+    fields.extend(size_lines(game, app));
     let image = game
         .artwork
         .first()
@@ -904,6 +900,35 @@ fn details(
         fields.push(Line::from(game.description.as_str()));
     }
     frame.render_widget(Paragraph::new(fields).wrap(Wrap { trim: true }), body);
+}
+
+/// A game's size in the details: the download and the disk space it needs before an install,
+/// like a store page, and the space it takes once installed.
+fn size_lines(game: &Game, app: &App) -> Vec<Line<'static>> {
+    let line = |label: &str, value: String, quiet: bool| {
+        let value = Span::raw(value);
+        Line::from(vec![
+            Span::raw(format!("{label:<11}")).fg(ACCENT),
+            if quiet { value.fg(QUIET) } else { value },
+        ])
+    };
+    let available = game.status == Status::Available;
+    let label = if available { "Size" } else { "On disk" };
+    match app.size_shown(game) {
+        Some(Shown::Known(size)) if available => {
+            [("Download", size.download), ("Disk space", size.install)]
+                .into_iter()
+                .filter_map(|(label, size)| Some(line(label, downloads::size_text(size?), false)))
+                .collect()
+        }
+        Some(Shown::Known(Size {
+            install: Some(size),
+            ..
+        })) => vec![line(label, downloads::size_text(size), false)],
+        Some(Shown::Loading) => vec![line(label, "…".into(), true)],
+        Some(Shown::Unknown) => vec![line(label, "unknown".into(), true)],
+        _ => Vec::new(),
+    }
 }
 
 fn title_column(title: &str, width: usize) -> String {

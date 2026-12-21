@@ -185,6 +185,16 @@ impl Itch {
         Ok(command)
     }
 
+    /// The download size of the build Jeton would install. itch.io reports the size of the
+    /// upload's archive, not the space it takes once unpacked.
+    pub fn size(&self, id: &str) -> io::Result<crate::sizes::Size> {
+        let game = game_id(id)?;
+        if self.profile().is_none() {
+            return Err(io::Error::other("Sign in to itch.io from Settings first."));
+        }
+        upload_size(&mut self.butler()?, game)
+    }
+
     pub(crate) fn prefix(&self, id: &str) -> PathBuf {
         self.root.join("prefixes").join(id)
     }
@@ -606,6 +616,20 @@ fn pick_upload(result: &Value) -> Option<&Value> {
             .find(|upload| upload["demo"] != Value::Bool(true));
         first.or_else(|| builds.next()).copied()
     })
+}
+
+/// The size of the upload `pick_upload` chooses, as itch.io lists it.
+fn upload_size(butler: &mut Butler, game: i64) -> io::Result<crate::sizes::Size> {
+    let uploads = butler.call(
+        "Fetch.GameUploads",
+        json!({ "gameId": game, "compatible": false }),
+    )?;
+    crate::sizes::Size {
+        install: None,
+        download: pick_upload(&uploads).and_then(|upload| crate::sizes::bytes(&upload["size"])),
+    }
+    .known()
+    .ok_or_else(|| io::Error::other("itch.io lists no size for this game."))
 }
 
 /// butler's first native Linux launch target that lies inside the game folder.

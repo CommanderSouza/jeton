@@ -14,6 +14,7 @@ mod launch;
 mod luna;
 mod migrate;
 mod progress;
+mod sizes;
 mod ui;
 mod umu;
 
@@ -141,6 +142,7 @@ fn draw(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> io::Resu
         app.collect_jobs();
         let size = terminal.size()?;
         app.update_artwork(graphics.enabled(), size.width, size.height);
+        app.update_size();
         let mut targets = ui::Targets::default();
         graphics.begin_frame();
         terminal.draw(|frame| ui::draw(frame, app, &mut targets, &mut graphics))?;

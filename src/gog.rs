@@ -365,6 +365,34 @@ impl Gog {
         Ok(command)
     }
 
+    /// A game's size: for an install, what gogdl reports for the Windows build Jeton would
+    /// download; for an installed game, its folder measured on disk.
+    pub fn size(&self, id: &str, installed: bool) -> io::Result<crate::sizes::Size> {
+        if !valid_product(id) {
+            return Err(io::Error::other("Invalid GOG game ID."));
+        }
+        if installed {
+            let install = find_install(&install_root()?, &self.adopted(), id)
+                .ok_or_else(|| io::Error::other("No GOG installation of this game was found."))?;
+            reject_link(&install.folder)?;
+            return Ok(crate::sizes::Size {
+                install: Some(crate::sizes::folder_size(&install.folder)?),
+                download: None,
+            });
+        }
+        if !self.auth_path().is_file() {
+            return Err(io::Error::other("Sign in to GOG from Settings first."));
+        }
+        self.size_with(self.command(), id)
+    }
+
+    fn size_with(&self, mut command: Command, id: &str) -> io::Result<crate::sizes::Size> {
+        // The same build, platform and DLC choice as a new install from Jeton.
+        command.args(["info", id, "--platform", "windows", "--skip-dlcs"]);
+        info_size(&crate::sizes::helper_json(command)?)
+            .ok_or_else(|| io::Error::other("gogdl reported no size for this game."))
+    }
+
     fn login(&self) -> io::Result<()> {
         let url = format!(
             "https://auth.gog.com/auth?client_id={CLIENT_ID}&redirect_uri={CALLBACK_ENCODED}&response_type=code&layout=client2"
@@ -643,6 +671,34 @@ fn public_title(product_id: &str) -> Option<String> {
         .as_str()
         .map(single_line)
         .filter(|title| !title.is_empty())
+}
+
+/// The language Jeton's GOG installs use: gogdl's default when no `--lang` is given.
+const LANGUAGE: &str = "en-US";
+
+/// gogdl's `info` prints the base game's sizes per language under `size`: `*` holds the files
+/// every language needs, and each language adds its own. A game with a single language may
+/// list only that one.
+fn info_size(info: &Value) -> Option<crate::sizes::Size> {
+    let languages = info["size"].as_object()?;
+    let parts: Vec<&Value> = match ["*", LANGUAGE].map(|key| languages.get(key)) {
+        [None, None] if languages.len() == 1 => languages.values().collect(),
+        found => found.into_iter().flatten().collect(),
+    };
+    let total = |field: &str| {
+        let sizes: Vec<u64> = parts
+            .iter()
+            .filter_map(|part| part[field].as_u64())
+            .collect();
+        (!sizes.is_empty())
+            .then(|| sizes.iter().sum::<u64>())
+            .filter(|size| *size > 0)
+    };
+    crate::sizes::Size {
+        install: total("disk_size"),
+        download: total("download_size"),
+    }
+    .known()
 }
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {

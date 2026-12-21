@@ -143,6 +143,19 @@ impl Backends {
         }
     }
 
+    /// A game's size, asked of its store helper; see `crate::sizes`.
+    pub fn size(&self, request: &crate::sizes::Request) -> io::Result<crate::sizes::Size> {
+        let id = request.id.as_str();
+        match request.service {
+            Service::Gog => self.gog.size(id, request.installed),
+            _ if request.installed => Err(io::Error::other("The store records this size.")),
+            Service::Epic => self.epic.size(id),
+            Service::Luna => self.luna.size(id),
+            Service::Itch => self.itch.size(id),
+            Service::Custom => Err(io::Error::other("Custom games have no store size.")),
+        }
+    }
+
     /// Where a new install of a game goes: `~/Games/Jeton/<Store>/<Game>`, with a number
     /// added when another game already has that folder. butler picks itch.io folders itself,
     /// the same way.

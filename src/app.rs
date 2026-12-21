@@ -21,6 +21,7 @@ use crate::{
     epic::{Account, Game, Operation, Status},
     launch::{self, Options, Proton, Settings},
     progress,
+    sizes::{Request, Shown, Size, Sizes},
     ui::Targets,
 };
 
@@ -143,6 +144,8 @@ pub struct App {
     pub accounts: [Account; Service::ALL.len()],
     pub focused_store: usize,
     pub artwork: Artwork,
+    /// Game sizes before an install, fetched for the selected game.
+    sizes: Sizes,
     pub settings: Settings,
     pub properties: Option<Properties>,
     pub form: Option<Form>,
@@ -199,6 +202,9 @@ impl App {
             accounts: Service::ALL.map(|service| backends.account(service)),
             backends: Some(backends),
             artwork: Artwork::live(),
+            sizes: crate::epic::state_root()
+                .map(|root| Sizes::open(&root))
+                .unwrap_or_default(),
             settings: Settings::load(),
             queue: downloads.list(),
             downloads: Some(downloads),
@@ -326,7 +332,7 @@ impl App {
     }
 
     pub fn needs_tick(&self) -> bool {
-        self.busy() || self.downloads_moving() || self.launch.is_some()
+        self.busy() || self.downloads_moving() || self.launch.is_some() || self.sizes.pending()
     }
 
     /// The unfinished queue item of a game.
@@ -520,6 +526,55 @@ impl App {
             Vec::new()
         };
         self.artwork.update(url);
+    }
+
+    /// Asks the selected game's store for its size in the background, for the details.
+    pub fn update_size(&mut self) {
+        let Some(backends) = self.backends.clone() else {
+            return;
+        };
+        let wanted = if self.tab == Tab::Library && !self.help {
+            self.games()
+                .get(self.selected)
+                .and_then(|game| Self::size_request(game))
+        } else {
+            None
+        };
+        self.sizes
+            .update(wanted, move |request| backends.size(request));
+    }
+
+    /// The size lookup a game needs: the store's size before an install, and the folder of an
+    /// installed GOG game, which gogdl does not measure. Other stores record installed sizes.
+    fn size_request(game: &Game) -> Option<Request> {
+        let service = Service::from_index(game.store)?;
+        let id = game.id.clone()?;
+        let installed = game.status != Status::Available;
+        let wanted = match service {
+            Service::Custom => false,
+            Service::Gog => !installed || game.size.is_none(),
+            _ => !installed,
+        };
+        wanted.then_some(Request {
+            service,
+            id,
+            installed,
+        })
+    }
+
+    /// The size the details show for a game, or `None` when there is none to show.
+    pub fn size_shown(&self, game: &Game) -> Option<Shown> {
+        if let Some(size) = game.size {
+            return Some(Shown::Known(Size {
+                install: Some(size),
+                download: None,
+            }));
+        }
+        // Demo games have no store id.
+        if game.id.is_none() {
+            return demo::size(&game.title).map(Shown::Known);
+        }
+        Self::size_request(game).map(|request| self.sizes.shown(&request))
     }
 
     pub fn handle(&mut self, event: Event, targets: &Targets) {
@@ -752,6 +807,7 @@ impl App {
             Action::ConfirmRemove => self.remove_custom(),
             Action::Sync => {
                 self.artwork.retry_failed();
+                self.sizes.retry_failed();
                 self.load_cached(Service::Custom);
                 self.refresh(None);
             }
@@ -1594,6 +1650,71 @@ mod tests {
         app.set_store_filter(Some(custom));
         app.key(KeyCode::Char('i'), KeyModifiers::NONE, 5);
         assert!(app.operation.is_none() && app.queue.len() == 4);
+    }
+
+    #[test]
+    fn details_show_the_size_before_an_install() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let render = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+            let mut graphics = crate::graphics::Graphics::new();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, app, &mut Targets::default(), &mut graphics))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut app = App::demo();
+        let floodlight = app
+            .games()
+            .iter()
+            .position(|game| game.title == "Floodlight")
+            .unwrap();
+        app.apply(Action::Game(floodlight));
+        let screen = render(&mut app);
+        assert!(screen.contains("Download   5.1 GiB"), "{screen}");
+        assert!(screen.contains("Disk space 7.0 GiB"), "{screen}");
+
+        // A store game waits for its size; an installed one shows the size its store recorded.
+        let mut epic = windows_game();
+        epic.store = Service::Epic as usize;
+        epic.status = Status::Available;
+        let mut app = App {
+            games: vec![epic],
+            ..App::default()
+        };
+        assert!(render(&mut app).contains("Size       …"));
+        app.games[0].status = Status::Installed;
+        app.games[0].size = Some(3 * 1024 * 1024 * 1024 / 2);
+        let screen = render(&mut app);
+        assert!(screen.contains("On disk    1.5 GiB"), "{screen}");
+        assert!(!screen.contains("Size       "));
+    }
+
+    #[test]
+    fn sizes_are_asked_for_store_games_and_unmeasured_gog_folders() {
+        let request = |store: Service, status: Status, size: Option<u64>| {
+            let mut game = windows_game();
+            game.store = store as usize;
+            game.status = status;
+            game.size = size;
+            App::size_request(&game).map(|request| request.installed)
+        };
+        for store in [Service::Epic, Service::Luna, Service::Gog, Service::Itch] {
+            assert_eq!(request(store, Status::Available, None), Some(false));
+        }
+        assert_eq!(request(Service::Epic, Status::Installed, None), None);
+        assert_eq!(request(Service::Itch, Status::Update, Some(5)), None);
+        assert_eq!(request(Service::Gog, Status::Installed, None), Some(true));
+        assert_eq!(request(Service::Gog, Status::Update, Some(5)), None);
+        assert_eq!(request(Service::Custom, Status::Installed, None), None);
     }
 
     #[test]
