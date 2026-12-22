@@ -188,3 +188,16 @@ echo '{{"size":{{"*":{{"download_size":1000,"disk_size":3000}},"en-US":{{"downlo
     failing.args(["-c", "echo 'No builds found' >&2; exit 1"]);
     assert!(gog.size_with(failing, "1207658924").is_err());
 }
+
+#[test]
+fn unlisted_products_without_installers_are_not_games() {
+    assert_eq!(unlisted(b"[]"), Unlisted::NotAGame);
+    let goodies = br#"{"title":"The Witcher Goodies Collection","downloads":[],"extras":[{}]}"#;
+    assert_eq!(unlisted(goodies), Unlisted::NotAGame);
+    let game = br#"{"title":"Daggerfall Unity - GOG Cut","downloads":[["English",{"windows":[{"name":"setup"}],"linux":[]}]]}"#;
+    assert_eq!(
+        unlisted(game),
+        Unlisted::Game("Daggerfall Unity - GOG Cut".into())
+    );
+    assert_eq!(unlisted(b"<html>"), Unlisted::Unknown);
+}

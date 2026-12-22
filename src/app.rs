@@ -50,6 +50,8 @@ pub enum Action {
     Tab(Tab),
     Filter,
     Installed,
+    Hide,
+    ShowHidden,
     Store(Option<usize>),
     NextStore,
     Game(usize),
@@ -134,6 +136,8 @@ pub struct App {
     pub filter: String,
     pub filtering: bool,
     pub installed_only: bool,
+    /// The library shows only the hidden games.
+    pub show_hidden: bool,
     pub store_filter: Option<usize>,
     pub details: bool,
     pub help: bool,
@@ -474,12 +478,48 @@ impl App {
         self.games
             .iter()
             .filter(|game| {
-                (!self.installed_only || game.status != Status::Available)
+                self.hidden(game) == self.show_hidden
+                    && (!self.installed_only || game.status != Status::Available)
                     && self.store_filter.is_none_or(|store| game.store == store)
                     && (game.title.to_lowercase().contains(&filter)
                         || STORES[game.store].name.to_lowercase().contains(&filter))
             })
             .collect()
+    }
+
+    /// The key a game is hidden under: its store id, or its title for the demo's games.
+    fn hide_key(game: &Game) -> Option<(&'static str, String)> {
+        Some((
+            Service::from_index(game.store)?.log_store(),
+            game.id.clone().unwrap_or_else(|| game.title.clone()),
+        ))
+    }
+
+    fn hidden(&self, game: &Game) -> bool {
+        Self::hide_key(game).is_some_and(|(store, id)| self.settings.is_hidden(store, &id))
+    }
+
+    /// Hides the selected game from the library, or brings it back in the hidden view.
+    fn toggle_hidden(&mut self) {
+        let Some(game) = self.games().get(self.selected).copied() else {
+            return;
+        };
+        let Some((store, id)) = Self::hide_key(game) else {
+            return;
+        };
+        let title = game.title.clone();
+        let hide = !self.show_hidden;
+        self.settings.set_hidden(store, &id, hide);
+        self.details = false;
+        self.selected = self.selected.min(self.games().len().saturating_sub(1));
+        self.notice = if hide {
+            format!("Hid {title}. Press H to see hidden games.")
+        } else {
+            format!("{title} is back in the library.")
+        };
+        if let Err(error) = self.persist() {
+            self.notice = error.to_string();
+        }
     }
 
     /// The stores the library can be limited to: those with games or a connected account.
@@ -658,6 +698,8 @@ impl App {
             KeyCode::Char('/') => self.apply(Action::Filter),
             KeyCode::Char('v') => self.apply(Action::Installed),
             KeyCode::Char('s') => self.apply(Action::NextStore),
+            KeyCode::Char('h') => self.apply(Action::Hide),
+            KeyCode::Char('H') => self.apply(Action::ShowHidden),
             KeyCode::Enter => self.apply(Action::Details),
             KeyCode::F(5) => self.apply(Action::Sync),
             KeyCode::Char('l') if let Some(service) = Service::from_index(self.focused_store) => {
@@ -721,6 +763,13 @@ impl App {
                 self.filtering = false;
                 self.select_first();
             }
+            Action::Hide if self.tab == Tab::Library => self.toggle_hidden(),
+            Action::ShowHidden if self.tab == Tab::Library => {
+                self.show_hidden = !self.show_hidden;
+                self.details = false;
+                self.filtering = false;
+                self.select_first();
+            }
             Action::Store(store) if self.tab == Tab::Library => self.set_store_filter(store),
             Action::NextStore if self.tab == Tab::Library => {
                 let choices: Vec<Option<usize>> = std::iter::once(None)
@@ -748,6 +797,10 @@ impl App {
             Action::Back if self.help => self.help = false,
             Action::Back if self.filtering => self.filtering = false,
             Action::Back if self.details => self.details = false,
+            Action::Back if self.show_hidden && self.tab == Tab::Library => {
+                self.show_hidden = false;
+                self.select_first();
+            }
             Action::Back if !self.filter.is_empty() && self.tab == Tab::Library => {
                 self.filter.clear();
                 self.select_first();
@@ -1579,6 +1632,24 @@ mod tests {
         assert!(app.queue.iter().all(|item| item.title != "Cinder Atlas"));
         app.key(KeyCode::Char('x'), KeyModifiers::NONE, 5);
         assert!(app.queue.iter().all(Item::pending));
+    }
+
+    #[test]
+    fn games_are_hidden_and_shown_again() {
+        let mut app = App::demo();
+        let total = app.games().len();
+        let title = app.games()[0].title.clone();
+        app.key(KeyCode::Char('h'), KeyModifiers::NONE, 5);
+        assert_eq!(app.games().len(), total - 1);
+        assert!(app.games().iter().all(|game| game.title != title));
+        app.key(KeyCode::Char('H'), KeyModifiers::SHIFT, 5);
+        assert_eq!(app.games().len(), 1);
+        assert_eq!(app.games()[0].title, title);
+        app.key(KeyCode::Char('h'), KeyModifiers::NONE, 5);
+        assert!(app.games().is_empty());
+        app.key(KeyCode::Esc, KeyModifiers::NONE, 5);
+        assert!(!app.show_hidden);
+        assert_eq!(app.games().len(), total);
     }
 
     #[test]

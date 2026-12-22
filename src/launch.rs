@@ -3,7 +3,7 @@
 //! Per-game Proton choice and Steam-style launch options, kept in `settings.json`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
     fs,
@@ -99,6 +99,9 @@ pub struct Settings {
     download_limit: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     games: BTreeMap<String, GameSettings>,
+    /// Games hidden from the library, as `store:id`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    hidden: BTreeSet<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -163,6 +166,18 @@ impl Settings {
 
     pub fn set_store_filter(&mut self, store: Option<&str>) {
         self.store = store.map(str::to_owned);
+    }
+
+    pub fn is_hidden(&self, store: &str, id: &str) -> bool {
+        self.hidden.contains(&key(store, id))
+    }
+
+    pub fn set_hidden(&mut self, store: &str, id: &str, hidden: bool) {
+        if hidden {
+            self.hidden.insert(key(store, id));
+        } else {
+            self.hidden.remove(&key(store, id));
+        }
     }
 
     /// The download speed limit in bytes per second, if one is set.

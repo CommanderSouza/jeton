@@ -57,7 +57,9 @@ for GOG and `i` for itch.io. `F5` refreshes signed-in stores. Games from all con
   GOG games go to `~/Games/Jeton/GOG/<Game>`, and gogdl keeps its build manifests in Jeton's
   GOG state folder. Jeton 0.6 left them in `~/.config/heroic_gogdl`; the next
   update copies a game's manifest over. Press `i` on an installed GOG game to apply the latest
-  build; Jeton does not query each GOG title for updates during a library refresh.
+  build; Jeton does not query each GOG title for updates during a library refresh. Products
+  GOG has taken off its public catalog get their names from your account; those with no game
+  installer (goodies packs, overlays) stay out of the library.
 
 - **itch.io:** Create an API key on itch.io's API keys page, then paste it at Jeton's hidden
   prompt. The bundled butler keeps the key in its database in Jeton's itch.io state folder and
@@ -189,7 +191,9 @@ arguments, and native GOG games accept variables only.
 Use `1`–`3` or `Tab` to switch views, arrows or Page Up/Down to browse, `/` to filter by text,
 `v` to toggle **Installed** / **All games**, `s` (or the store chips above the list) to limit the library to one store (remembered between runs), and
 `Enter` to toggle details, `o` for a game's launch settings, `a` to add a custom game and, on a
-custom game, `e` to edit it and `u` to remove it. The Downloads keys are listed under
+custom game, `e` to edit it and `u` to remove it. `h` hides the selected game from the library
+and `H` toggles the hidden games (listed in help only), where `h` brings a game back; Jeton keeps
+the list in `settings.json`. The Downloads keys are listed under
 [Downloads](#downloads). `Esc` closes overlays or clears the filter. `?` or `F1` opens help;
 `q` quits. Click tabs, game rows, and the bottom action bar, or scroll over the library.
 Run `jeton --demo` for the fictional library, with one game from each store and a custom game, shown above; demo mode does not access
@@ -200,7 +204,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.12.0/ -o packaging/arch/jeton-0.12.0.tar.gz HEAD
+git archive --prefix=jeton-0.13.0/ -o packaging/arch/jeton-0.13.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 

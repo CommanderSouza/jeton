@@ -219,25 +219,33 @@ impl Gog {
             .collect();
         let owned: Vec<_> = entries
             .into_iter()
-            .map(|(product_id, title)| {
+            .filter_map(|(product_id, title)| {
                 if let Some(game) = cached.get(&product_id)
                     && game.title != product_id
                 {
-                    return Owned {
+                    return Some(Owned {
                         product_id,
                         title: game.title.clone(),
                         icon: game.icon.clone(),
-                    };
+                    });
                 }
-                let title = title
+                let title = match title
                     .filter(|title| !title.is_empty())
                     .or_else(|| public_title(&product_id))
-                    .unwrap_or_else(|| product_id.clone());
-                Owned {
+                {
+                    Some(title) => title,
+                    // Off the public catalog: goodies packs and delisted products.
+                    None => match account_product(&header, &product_id) {
+                        Unlisted::Game(title) => title,
+                        Unlisted::NotAGame => return None,
+                        Unlisted::Unknown => product_id.clone(),
+                    },
+                };
+                Some(Owned {
                     product_id,
                     title,
                     icon: None,
-                }
+                })
             })
             .collect();
         let mut pending = tempfile::NamedTempFile::new_in(&self.root)?;
@@ -671,6 +679,52 @@ fn public_title(product_id: &str) -> Option<String> {
         .as_str()
         .map(single_line)
         .filter(|title| !title.is_empty())
+}
+
+/// What the account API says about an owned product the public catalog does not list.
+#[derive(Debug, PartialEq)]
+enum Unlisted {
+    Game(String),
+    /// Goodies, an overlay or an empty entry: nothing Jeton could install.
+    NotAGame,
+    /// GOG could not be asked; the product keeps its number until the next refresh.
+    Unknown,
+}
+
+fn account_product(header: &str, product_id: &str) -> Unlisted {
+    let mut command = curl();
+    command.args(["--header", "@-"]).arg(format!(
+        "https://embed.gog.com/account/gameDetails/{product_id}.json"
+    ));
+    match request_bytes(command, header.as_bytes()) {
+        Ok(bytes) => unlisted(&bytes),
+        Err(_) => Unlisted::Unknown,
+    }
+}
+
+/// Reads `gameDetails`: `[]` for no details, else a title and `downloads` as
+/// `[language, {platform: [installer, ...]}]` pairs.
+fn unlisted(bytes: &[u8]) -> Unlisted {
+    let Ok(details) = serde_json::from_slice::<Value>(bytes) else {
+        return Unlisted::Unknown;
+    };
+    if details.as_array().is_some_and(Vec::is_empty) {
+        return Unlisted::NotAGame;
+    }
+    let installable = details["downloads"].as_array().is_some_and(|downloads| {
+        downloads.iter().any(|pair| {
+            pair[1].as_object().is_some_and(|platforms| {
+                platforms
+                    .values()
+                    .any(|installers| installers.as_array().is_some_and(|list| !list.is_empty()))
+            })
+        })
+    });
+    match details["title"].as_str().map(single_line) {
+        Some(title) if installable && !title.is_empty() => Unlisted::Game(title),
+        Some(_) => Unlisted::NotAGame,
+        None => Unlisted::Unknown,
+    }
 }
 
 /// The language Jeton's GOG installs use: gogdl's default when no `--lang` is given.

@@ -226,7 +226,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
         targets.areas.clear();
         targets.list = Rect::default();
         let width = area.width.saturating_sub(2).min(44);
-        let height = area.height.min(14);
+        let height = area.height.min(15);
         let overlay = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -256,6 +256,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, targets: &mut Targets, graphics: &
                 },
                 Line::from("  o options / c Proton / d speed"),
                 Line::from("  a add game / e edit / u remove"),
+                Line::from("  h hide game / H hidden games"),
                 Line::from("  Downloads: p pause  c cancel"),
             ],
         );
@@ -668,7 +669,9 @@ fn library(
         (area, None)
     };
 
-    let scope = if app.installed_only {
+    let scope = if app.show_hidden {
+        "Hidden"
+    } else if app.installed_only {
         "Installed"
     } else {
         "All games"
@@ -723,7 +726,9 @@ fn library(
     targets.list = inner;
     targets.page_size = usize::from(inner.height).saturating_sub(2).max(1);
     if games.is_empty() {
-        let line = if app.store_filter.is_some() && app.filter.is_empty() {
+        let line = if app.show_hidden && app.filter.is_empty() {
+            "  No hidden games. Press h on a game to hide it, Esc to go back."
+        } else if app.store_filter.is_some() && app.filter.is_empty() {
             "  No games in this store. Press s to change the store."
         } else if app.installed_only && app.filter.is_empty() {
             "  No installed games. Press v to show all games."
