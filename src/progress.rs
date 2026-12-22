@@ -21,6 +21,19 @@ pub enum Stage {
 /// Describes one log line, or `None` when it says nothing about the start-up.
 pub fn describe(line: &str) -> Option<Stage> {
     let line = line.trim();
+    if line == crate::backends::PREPARING {
+        return Some(Stage::Step("Checking game fixes…".into()));
+    }
+    if line == crate::backends::STARTING {
+        return Some(Stage::Step("Starting…".into()));
+    }
+    // GE-Proton's protonfixes installs winetricks verbs before the game starts.
+    if line.starts_with("ProtonFixes") && line.contains("INFO: Installing winetricks ") {
+        return Some(Stage::Step("Installing game fixes…".into()));
+    }
+    if line.starts_with("Proton: Upgrading prefix") {
+        return Some(Stage::Step("Preparing the Wine prefix…".into()));
+    }
     if line.starts_with("ProtonFixes") || line.starts_with("INFO: Running '") {
         return Some(Stage::Running);
     }
@@ -54,12 +67,24 @@ fn proton(file: &str) -> Option<&str> {
     Some(name.strip_suffix("-x86_64").unwrap_or(name))
 }
 
-/// The latest recognised stage in a block of log text.
+/// The latest recognised stage in a block of log text. While Jeton prepares the game's fixes,
+/// Proton runs a stand-in program, so nothing then means the game itself is running.
 pub fn latest(text: &str) -> Option<Stage> {
-    text.lines()
-        .flat_map(|line| line.split('\r'))
-        .filter_map(describe)
-        .last()
+    let mut preparing = false;
+    let mut stage = None;
+    for line in text.lines().flat_map(|line| line.split('\r')) {
+        match line.trim() {
+            crate::backends::PREPARING => preparing = true,
+            crate::backends::STARTING => preparing = false,
+            _ => {}
+        }
+        match describe(line) {
+            Some(Stage::Running) if preparing => {}
+            Some(found) => stage = Some(found),
+            None => {}
+        }
+    }
+    stage
 }
 
 /// The stage reached by a log written since `since`, reading only its end.
@@ -142,6 +167,37 @@ mod tests {
             describe("ProtonFixes[1390712] INFO: Running checks"),
             Some(Stage::Running)
         );
+    }
+
+    #[test]
+    fn protonfixes_steps_show_until_the_game_starts() {
+        assert_eq!(
+            describe("ProtonFixes[3491520] INFO: Installing winetricks vcrun2022"),
+            step("Installing game fixes…")
+        );
+        assert_eq!(
+            describe("Proton: Upgrading prefix from None to 11.0-100 with GE-Proton11-19 (/p/)"),
+            step("Preparing the Wine prefix…")
+        );
+        let log = "ProtonFixes[1] INFO: Installing winetricks vcrun2022\n\
+                   Executing w_do_call vcrun2022\n";
+        assert_eq!(latest(log), step("Installing game fixes…"));
+        let log = format!("{log}ProtonFixes[1] INFO: Winetricks complete\n");
+        assert_eq!(latest(&log), Some(Stage::Running));
+    }
+
+    #[test]
+    fn the_fixes_run_is_not_the_game() {
+        let log = "Jeton: preparing game fixes\n\
+                   INFO: Running 'GE-Proton11-19-x86_64' using runtime 'steamrt4'\n\
+                   ProtonFixes[1] INFO: Running checks\n";
+        assert_eq!(latest(log), step("Checking game fixes…"));
+        let log = format!("{log}ProtonFixes[1] INFO: Installing winetricks vcrun2022\n");
+        assert_eq!(latest(&log), step("Installing game fixes…"));
+        let log = format!("{log}Jeton: starting the game\n");
+        assert_eq!(latest(&log), step("Starting…"));
+        let log = format!("{log}INFO: Running 'GE-Proton11-19-x86_64' using runtime 'steamrt4'\n");
+        assert_eq!(latest(&log), Some(Stage::Running));
     }
 
     #[test]

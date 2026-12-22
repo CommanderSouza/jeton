@@ -417,6 +417,7 @@ pub fn play(command: Command, store: &str, id: &str) -> io::Result<()> {
 }
 
 pub fn play_logged(mut command: Command, log: &GameLog) -> io::Result<()> {
+    prepare_fixes(&command, log)?;
     let status = command
         .stdin(Stdio::null())
         .stdout(log.writer()?)
@@ -444,6 +445,39 @@ pub fn play_logged(mut command: Command, log: &GameLog) -> io::Result<()> {
             log.path.display()
         )))
     }
+}
+
+/// Log line written before a Proton game's fixes are installed.
+pub const PREPARING: &str = "Jeton: preparing game fixes";
+/// Log line written once they are in place and the game itself starts.
+pub const STARTING: &str = "Jeton: starting the game";
+
+/// Lets GE-Proton's protonfixes install a Proton game's winetricks verbs before the game starts.
+/// Without a display protonfixes shows no zenity dialog: Jeton's status line shows the step
+/// instead, and the real launch then finds the fixes in place. Native games are left alone.
+fn prepare_fixes(command: &Command, log: &GameLog) -> io::Result<()> {
+    let variables: Vec<_> = command
+        .get_envs()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
+    if !variables.iter().any(|(name, _)| *name == "PROTONPATH") {
+        return Ok(());
+    }
+    writeln!(log.writer()?, "{PREPARING}")?;
+    // hostname.exe ships in every prefix and exits at once. A failure here is not fatal: the
+    // launch itself still applies the fixes, only with protonfixes' own dialog.
+    let _ = Command::new("umu-run")
+        .arg("hostname.exe")
+        .envs(variables)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log.writer()?)
+        .process_group(0)
+        .status();
+    writeln!(log.writer()?, "{STARTING}")?;
+    Ok(())
 }
 
 /// The output of the latest launch of one game, readable only by the user.

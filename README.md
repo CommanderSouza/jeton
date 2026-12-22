@@ -159,7 +159,9 @@ Each launch writes the store helper and game output to
 Epic sign-in codes in the log are masked after the game exits. When a launch fails, the status
 line shows the reason Jeton recognised and the log path. While a game starts, the status line shows
 a spinner, the elapsed time and the current step read from that log (downloading Proton, updating
-and verifying the Steam runtime, logging in), then switches to a running state.
+and verifying the Steam runtime, logging in, installing game fixes), then switches to a running
+state. Before a Windows game starts, Jeton runs Proton once without a display so GE-Proton's
+protonfixes installs the game's winetricks fixes quietly, instead of showing its own wait window.
 
 ## Proton and launch options
 
@@ -198,7 +200,7 @@ committed tree:
 
 ```sh
 mkdir -p dist
-git archive --prefix=jeton-0.11.0/ -o packaging/arch/jeton-0.11.0.tar.gz HEAD
+git archive --prefix=jeton-0.12.0/ -o packaging/arch/jeton-0.12.0.tar.gz HEAD
 PKGDEST="$PWD/dist" mise exec -- makepkg -D packaging/arch -Cfd
 ```
 
