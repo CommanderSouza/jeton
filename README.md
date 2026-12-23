@@ -8,10 +8,10 @@ layout and inherits Kitty's Noctalia ANSI palette.
 
 ## Install on Arch / CachyOS
 
-On a system with Ricardo's Disroot pacman repository configured:
+With [Ricardo's pacman repository](https://github.com/CommanderSouza/arch-packages#set-up) configured:
 
 ```sh
-sudo pacman -Syu souzaricardo.apps.git.disroot.org/jeton
+sudo pacman -Syu souzaricardo/jeton
 ```
 
 The package includes Legendary, Nile, gogdl, and butler; no additional store helper install is
